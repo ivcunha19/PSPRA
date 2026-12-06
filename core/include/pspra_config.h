@@ -14,6 +14,7 @@ typedef struct {
     int hardcore_mode; // 0 or 1 (default: 0)
     int video_scale;   // 0 = 1:1, 1 = 4:3, 2 = Fullscreen (default: 1)
     int video_filter;  // 0 = Nearest/Sharp, 1 = Bilinear/Smooth (default: 1)
+    int button_layout; // 0 = Default (Cross=B, Circle=A), 1 = Ergonomic/GBA (Square=B, Cross=A)
 } pspra_config_t;
 
 /**

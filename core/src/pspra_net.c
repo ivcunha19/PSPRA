@@ -10,15 +10,20 @@
 #ifdef __PSP__
 #include <pspkernel.h>
 #include <pspdebug.h>
-#define PSPRA_LOG(...) pspDebugScreenPrintf(__VA_ARGS__)
 #else
 #include <pthread.h>
 #include <semaphore.h>
-#define PSPRA_LOG(...) printf(__VA_ARGS__)
 #endif
 
 #include "pspra_config.h"
+#include "pspra_client.h"
 #include "pspra_net.h"
+
+#ifdef __PSP__
+#define PSPRA_LOG(...) do { if (pspra_is_logging_enabled()) pspDebugScreenPrintf(__VA_ARGS__); } while (0)
+#else
+#define PSPRA_LOG(...) do { if (pspra_is_logging_enabled()) printf(__VA_ARGS__); } while (0)
+#endif
 
 #define PSPRA_NET_QUEUE_SIZE 8
 

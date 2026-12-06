@@ -21,59 +21,287 @@
 #include <strings.h>
 #include <stdint.h>
 #include <stdbool.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 #include <libretro.h>
 
 #include "pspra_config.h"
 #include "pspra_client.h"
 #include "psp_home_ctrl_bin.h"
+#if defined(CORE_UNIFIED)
+#include "pspra_core_api.h"
+#endif
 
-PSP_MODULE_INFO("PSPRA_Libretro_SNES", 0, 1, 0);
+enum CoreKind {
+    CORE_KIND_SNES = 0,
+    CORE_KIND_GBA  = 1
+};
+
+#if defined(CORE_UNIFIED)
+PSP_MODULE_INFO("PSPRA - SNES & GBA", 0, 1, 0);
+#define CORE_HEAP_KB           (-1)
+#define CORE_HEAP_THRESHOLD_KB (10 * 1024)
+#define CORE_WIFI_BANNER       "SNES & GBA"
+#define CORE_ROM_EXT_DESC      ".sfc, .smc, or .gba"
+#define CORE_DEFAULT_W         256
+#define CORE_DEFAULT_H         224
+#define CORE_DEFAULT_AR        (4.0f / 3.0f)
+#define MAX_AUDIO_SAMPLES      704
+#elif defined(CORE_GPSP)
+PSP_MODULE_INFO("PSPRA - GBA", 0, 1, 0);
+#define CORE_HEAP_KB           (-1)
+#define CORE_HEAP_THRESHOLD_KB (4 * 1024)
+#define CORE_WIFI_BANNER       "GBA"
+#define CORE_ROM_EXT_DESC      ".gba"
+#define CORE_DEFAULT_W         240
+#define CORE_DEFAULT_H         160
+#define CORE_DEFAULT_AR        (3.0f / 2.0f)
+#define MAX_AUDIO_SAMPLES      704
+#else
+PSP_MODULE_INFO("PSPRA - SNES", 0, 1, 0);
+#define CORE_HEAP_KB           (20 * 1024)
+#define CORE_HEAP_THRESHOLD_KB (4 * 1024)
+#define CORE_WIFI_BANNER       "SNES"
+#define CORE_ROM_EXT_DESC      ".sfc or .smc"
+#define CORE_DEFAULT_W         256
+#define CORE_DEFAULT_H         224
+#define CORE_DEFAULT_AR        (4.0f / 3.0f)
+#define MAX_AUDIO_SAMPLES      512
+#endif
+
 PSP_MAIN_THREAD_ATTR(PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU);
-PSP_HEAP_SIZE_KB(20 * 1024);
+PSP_MAIN_THREAD_STACK_SIZE_KB(256);
+PSP_HEAP_SIZE_KB(CORE_HEAP_KB);
+PSP_HEAP_THRESHOLD_SIZE_KB(CORE_HEAP_THRESHOLD_KB);
 
 #define PSP_SCREEN_WIDTH  480
 #define PSP_SCREEN_HEIGHT 272
 #define PSP_VRAM_STRIDE   512
 #define PSP_VRAM_BASE     ((uint16_t *)0x44000000)
 
-#define SYSTEM_DIR_PATH   "ms0:/PSP/GAME/PSPRA_SNES"
-#define AUDIO_SAMPLES     512
+#define SYSTEM_DIR_PATH   "./system"
+#define SAVE_DIR_PATH     "./saves"
+#define PSP_AUDIO_RATE    44100
+#define MAX_MEM_DESCS     16
 
 #define EXIT_COMBO_MASK   (PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_START | PSP_CTRL_SELECT)
 
 static volatile int g_running = 1;
+static volatile int g_system_suspending = 0;
+static volatile int g_system_resumed = 0;
+static int g_close_content_requested = 0;
 static int g_in_gameplay = 0;
+static int g_button_layout = 0; // 0 = Cross/Circle (Standard), 1 = Square/Cross (Ergonomic/GBA)
 static SceCtrlData g_pad;
 static int16_t g_joypad_mask = 0;
 static int g_av_enable = 1 | 2; // Bit 0: Video, Bit 1: Audio
 static enum retro_pixel_format g_pixel_format = RETRO_PIXEL_FORMAT_0RGB1555;
 
+#if defined(CORE_UNIFIED)
+static enum CoreKind g_active_core = CORE_KIND_SNES;
+static SceUID g_core_modid = -1;
+static pspra_core_api_t g_core_api;
+
+#define core_retro_set_environment        g_core_api.retro_set_environment
+#define core_retro_set_video_refresh      g_core_api.retro_set_video_refresh
+#define core_retro_set_audio_sample       g_core_api.retro_set_audio_sample
+#define core_retro_set_audio_sample_batch g_core_api.retro_set_audio_sample_batch
+#define core_retro_set_input_poll         g_core_api.retro_set_input_poll
+#define core_retro_set_input_state        g_core_api.retro_set_input_state
+#define core_retro_init                   g_core_api.retro_init
+#define core_retro_deinit                 g_core_api.retro_deinit
+#define core_retro_get_system_info        g_core_api.retro_get_system_info
+#define core_retro_get_system_av_info     g_core_api.retro_get_system_av_info
+#define core_retro_load_game              g_core_api.retro_load_game
+#define core_retro_unload_game            g_core_api.retro_unload_game
+#define core_retro_run                    g_core_api.retro_run
+#define core_retro_get_memory_data        g_core_api.retro_get_memory_data
+#define core_retro_get_memory_size        g_core_api.retro_get_memory_size
+
+__attribute__((noinline))
+static uint32_t host_gp_read(void) {
+    uint32_t gp;
+    __asm__ volatile("move %0, $28" : "=r"(gp));
+    return gp;
+}
+
+__attribute__((noinline))
+static void host_gp_write(uint32_t gp) {
+    __asm__ volatile("move $28, %0" : : "r"(gp) : "memory");
+}
+
+__attribute__((noinline))
+static size_t core_serialize_size(void) {
+    if (!g_core_api.retro_serialize_size) {
+        return 0;
+    }
+    uint32_t saved_gp = host_gp_read();
+    size_t ret = g_core_api.retro_serialize_size();
+    host_gp_write(saved_gp);
+    return ret;
+}
+
+__attribute__((noinline))
+static bool core_serialize(void *data, size_t size) {
+    if (!g_core_api.retro_serialize) {
+        return false;
+    }
+    uint32_t saved_gp = host_gp_read();
+    bool ret = g_core_api.retro_serialize(data, size);
+    host_gp_write(saved_gp);
+    return ret;
+}
+
+__attribute__((noinline))
+static bool core_unserialize(const void *data, size_t size) {
+    if (!g_core_api.retro_unserialize) {
+        return false;
+    }
+    uint32_t saved_gp = host_gp_read();
+    bool ret = g_core_api.retro_unserialize(data, size);
+    host_gp_write(saved_gp);
+    return ret;
+}
+
+__attribute__((noinline))
+static void core_unload_game(void) {
+    if (!g_core_api.retro_unload_game) {
+        return;
+    }
+    uint32_t saved_gp = host_gp_read();
+    g_core_api.retro_unload_game();
+    host_gp_write(saved_gp);
+}
+
+__attribute__((noinline))
+static void core_deinit(void) {
+    if (!g_core_api.retro_deinit) {
+        return;
+    }
+    uint32_t saved_gp = host_gp_read();
+    g_core_api.retro_deinit();
+    host_gp_write(saved_gp);
+}
+#else
+#if defined(CORE_GPSP)
+static const enum CoreKind g_active_core = CORE_KIND_GBA;
+#else
+static const enum CoreKind g_active_core = CORE_KIND_SNES;
+#endif
+#define core_retro_set_environment        retro_set_environment
+#define core_retro_set_video_refresh      retro_set_video_refresh
+#define core_retro_set_audio_sample       retro_set_audio_sample
+#define core_retro_set_audio_sample_batch retro_set_audio_sample_batch
+#define core_retro_set_input_poll         retro_set_input_poll
+#define core_retro_set_input_state        retro_set_input_state
+#define core_retro_init                   retro_init
+#define core_retro_deinit                 retro_deinit
+#define core_retro_get_system_info        retro_get_system_info
+#define core_retro_get_system_av_info     retro_get_system_av_info
+#define core_retro_load_game              retro_load_game
+#define core_retro_unload_game            retro_unload_game
+#define core_retro_run                    retro_run
+#define core_retro_get_memory_data        retro_get_memory_data
+#define core_retro_get_memory_size        retro_get_memory_size
+#define core_serialize_size               retro_serialize_size
+#define core_serialize                    retro_serialize
+#define core_unserialize                  retro_unserialize
+#define core_unload_game                  retro_unload_game
+#define core_deinit                       retro_deinit
+#endif
+
+static const char *active_core_short_name(void) {
+    return (g_active_core == CORE_KIND_GBA) ? "GBA" : "SNES";
+}
+
+static const char *active_core_display_name(void) {
+#if defined(CORE_UNIFIED)
+    return "PSPRA Libretro Frontend (SNES & GBA)";
+#else
+    return (g_active_core == CORE_KIND_GBA)
+               ? "PSPRA Libretro GBA Frontend (gpSP)"
+               : "PSPRA Libretro SNES Frontend (Snes9x 2005)";
+#endif
+}
+
+static const char *active_core_menu_title(void) {
+    return (g_active_core == CORE_KIND_GBA)
+               ? "PSPRA GBA - HOME MENU"
+               : "PSPRA SNES - HOME MENU";
+}
+
+static const char *active_core_aspect_label(void) {
+    return (g_active_core == CORE_KIND_GBA) ? "3:2 (Aspect)" : "4:3 (Aspect)";
+}
+
+static int active_audio_samples(void) {
+    return (g_active_core == CORE_KIND_GBA) ? 704 : 512;
+}
+
 static int g_audio_ch = -1;
 static int g_audio_buf_idx = 0;
-static int16_t __attribute__((aligned(64))) g_audio_buf[2][AUDIO_SAMPLES * 2];
+static int16_t __attribute__((aligned(64))) g_audio_buf[2][MAX_AUDIO_SAMPLES * 2];
+#if defined(CORE_GPSP) || defined(CORE_UNIFIED)
+#define AUDIO_RING_FRAMES 4096
+static int16_t g_audio_ring[AUDIO_RING_FRAMES * 2];
+static volatile uint32_t g_audio_ring_read = 0;
+static volatile uint32_t g_audio_ring_write = 0;
+static uint32_t g_audio_resample_phase = 0;
+static uint32_t g_core_sample_rate = 65536;
+#endif
+
+static struct retro_memory_descriptor g_mem_descs[MAX_MEM_DESCS];
+static unsigned g_num_mem_descs = 0;
 
 static uint8_t *g_sram_ptr = NULL;
 static size_t   g_sram_size = 0;
 static uint32_t g_sram_checksum = 0;
 static char     g_sram_path[256] = {0};
+static char     g_rom_basename[220] = {0};
 static int      g_sram_osd_frames = 0;
 
+static int      g_state_slot = 0;
+static char     g_status_toast[64] = {0};
+static int      g_status_toast_frames = 0;
+static char     g_menu_status_msg[64] = {0};
+static int      g_menu_status_is_error = 0;
+
 // ============================================================================
-// PSP GU HARDWARE SCALER & VRAM TEXTURE STATE
+// PSP GU HARDWARE SCALER & VRAM TRIPLE-BUFFER / TEXTURE STATE
 // ============================================================================
-#define PSP_TEX_VRAM_ADDR ((void *)0x44088000)
+// EDRAM (2 MB: 0x44000000..0x441FFFFF) layout:
+//   0x000000..0x043FFF : Framebuffer 0 (512x272x16bpp = 0x44000)
+//   0x044000..0x087FFF : Framebuffer 1 (512x272x16bpp = 0x44000)
+//   0x088000..0x0CBFFF : Framebuffer 2 (512x272x16bpp = 0x44000)
+//   0x0CC000..0x14BFFF : Game texture  (512x512x16bpp = 0x80000)
+//   0x150000..0x1D7FFF : Offscreen pspDebugScreen (512x272x32bpp = 0x88000)
+#define PSP_FB_SIZE_BYTES               0x44000u
+#define PSP_TEX_VRAM_ADDR               ((void *)0x440CC000)
+#define PSP_DEBUG_OFFSCREEN_VRAM_OFFSET 0x150000
 
 static unsigned int __attribute__((aligned(16))) gu_list[4096];
+static const uintptr_t g_fb_offsets[3] = {
+    0x00000u,
+    PSP_FB_SIZE_BYTES,
+    PSP_FB_SIZE_BYTES * 2u
+};
+static int g_fb_idx = 0;
 static void *g_draw_buffer_rel = (void *)0;
-static int g_video_scale = 1;     // 0 = 1:1, 1 = 4:3 (Default), 2 = Fullscreen (16:9)
+static int g_frame_pending_swap = 0;
+static int g_video_scale = 1;     // 0 = 1:1, 1 = Native Aspect (Default), 2 = Fullscreen (16:9)
 static int g_bilinear_filter = 1; // 0 = Nearest, 1 = Bilinear (Default)
 static int g_show_fps = 0;        // 0 = Off (Default), 1 = On
+static int g_clear_frames = 3;    // Clear all triple-buffers after layout/menu changes
 static int g_current_fps = 0;
 static uint32_t g_fps_frame_count = 0;
 static uint32_t g_fps_last_us = 0;
-static unsigned g_last_tex_w = 256;
-static unsigned g_last_tex_h = 224;
+static unsigned g_last_tex_w = CORE_DEFAULT_W;
+static unsigned g_last_tex_h = CORE_DEFAULT_H;
+static float g_core_aspect_ratio = CORE_DEFAULT_AR;
 
 struct GuVertex {
     unsigned short u, v;
@@ -277,25 +505,160 @@ static uint32_t compute_sram_checksum(const uint8_t *data, size_t size) {
     return hash;
 }
 
-static void build_sram_path(const char *rom_path, char *out_sram_path, size_t max_len) {
+static void extract_rom_basename(const char *rom_path, char *out_name, size_t max_len) {
+    if (!rom_path || !out_name || max_len == 0) {
+        return;
+    }
+
     const char *base = strrchr(rom_path, '/');
     base = base ? (base + 1) : rom_path;
 
-    char name_no_ext[220];
-    strncpy(name_no_ext, base, sizeof(name_no_ext) - 1);
-    name_no_ext[sizeof(name_no_ext) - 1] = '\0';
+    strncpy(out_name, base, max_len - 1);
+    out_name[max_len - 1] = '\0';
 
-    char *dot = strrchr(name_no_ext, '.');
+    char *dot = strrchr(out_name, '.');
     if (dot) {
         *dot = '\0';
     }
+}
 
-    snprintf(out_sram_path, max_len, "saves/%s.srm", name_no_ext);
+static void build_sram_path(const char *rom_path, char *out_sram_path, size_t max_len) {
+    char name_no_ext[220];
+    extract_rom_basename(rom_path, name_no_ext, sizeof(name_no_ext));
+    snprintf(out_sram_path, max_len, "%s/%s.srm", SAVE_DIR_PATH, name_no_ext);
+}
+
+static void set_status_toast(const char *msg, int is_error) {
+    if (!msg) {
+        return;
+    }
+    snprintf(g_menu_status_msg, sizeof(g_menu_status_msg), "%s", msg);
+    g_menu_status_is_error = is_error ? 1 : 0;
+    snprintf(g_status_toast, sizeof(g_status_toast), "%s", msg);
+    g_status_toast_frames = 180;
+}
+
+static void build_state_path(int slot, char *out_state_path, size_t max_len) {
+    snprintf(out_state_path, max_len, "%s/%s.state%d",
+             SAVE_DIR_PATH, g_rom_basename, slot);
+}
+
+static int save_state_slot(int slot) {
+    sceIoMkdir(SAVE_DIR_PATH, 0777);
+
+    size_t state_size = core_serialize_size();
+    if (state_size == 0) {
+        set_status_toast("Save State not supported by core", 1);
+        return 0;
+    }
+
+    void *buf = malloc(state_size);
+    if (!buf) {
+        set_status_toast("Save State failed: Out of memory", 1);
+        return 0;
+    }
+
+    if (!core_serialize(buf, state_size)) {
+        free(buf);
+        set_status_toast("Save State serialization failed", 1);
+        return 0;
+    }
+
+    char state_path[256];
+    build_state_path(slot, state_path, sizeof(state_path));
+
+    FILE *fp = fopen(state_path, "wb");
+    if (!fp) {
+        free(buf);
+        set_status_toast("Failed to open state file for write", 1);
+        return 0;
+    }
+
+    size_t written = fwrite(buf, 1, state_size, fp);
+    fclose(fp);
+    free(buf);
+
+    if (written != state_size) {
+        set_status_toast("Failed to write Save State to disk", 1);
+        return 0;
+    }
+
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Saved State Slot %d", slot);
+    set_status_toast(msg, 0);
+    return 1;
+}
+
+static int load_state_slot(int slot) {
+    if (pspra_config_get()->hardcore_mode || pspra_is_hardcore_enabled()) {
+        set_status_toast("Blocked: Load State disabled in Hardcore Mode!", 1);
+        return 0;
+    }
+
+    size_t expected_size = core_serialize_size();
+    if (expected_size == 0) {
+        set_status_toast("Save State not supported by core", 1);
+        return 0;
+    }
+
+    char state_path[256];
+    build_state_path(slot, state_path, sizeof(state_path));
+
+    FILE *fp = fopen(state_path, "rb");
+    if (!fp) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "State Slot %d is empty", slot);
+        set_status_toast(msg, 1);
+        return 0;
+    }
+
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        set_status_toast("Failed to read Save State size", 1);
+        return 0;
+    }
+    long file_size = ftell(fp);
+    if (fseek(fp, 0, SEEK_SET) != 0 || file_size != (long)expected_size) {
+        fclose(fp);
+        char msg[64];
+        snprintf(msg, sizeof(msg), "State Slot %d size mismatch", slot);
+        set_status_toast(msg, 1);
+        return 0;
+    }
+
+    void *buf = malloc(expected_size);
+    if (!buf) {
+        fclose(fp);
+        set_status_toast("Load State failed: Out of memory", 1);
+        return 0;
+    }
+
+    size_t read_bytes = fread(buf, 1, expected_size, fp);
+    fclose(fp);
+    if (read_bytes != expected_size) {
+        free(buf);
+        set_status_toast("Failed to read Save State data", 1);
+        return 0;
+    }
+
+    bool ok = core_unserialize(buf, expected_size);
+    free(buf);
+    if (!ok) {
+        set_status_toast("Failed to restore Save State", 1);
+        return 0;
+    }
+
+    pspra_reset();
+
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Loaded State Slot %d", slot);
+    set_status_toast(msg, 0);
+    return 1;
 }
 
 static void load_sram_from_disk(const char *sram_path) {
-    g_sram_ptr = (uint8_t *)retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
-    g_sram_size = retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+    g_sram_ptr = (uint8_t *)core_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+    g_sram_size = core_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
 
     if (g_sram_ptr == NULL || g_sram_size == 0 || sram_path == NULL || sram_path[0] == '\0') {
         return;
@@ -335,10 +698,25 @@ static int exit_callback(int arg1, int arg2, void *common) {
     return 0;
 }
 
+static int power_callback(int unknown, int pwrflags, void *common) {
+    (void)unknown;
+    (void)common;
+    if (pwrflags & (PSP_POWER_CB_POWER_SWITCH | PSP_POWER_CB_STANDBY | PSP_POWER_CB_SUSPENDING)) {
+        g_system_suspending = 1;
+    }
+    if (pwrflags & PSP_POWER_CB_RESUME_COMPLETE) {
+        g_system_suspending = 0;
+        g_system_resumed = 1;
+    }
+    return 0;
+}
+
 static int callback_thread(SceSize args, void *argp) {
     (void)args; (void)argp;
     int cbid = sceKernelCreateCallback("Exit Callback", exit_callback, NULL);
     sceKernelRegisterExitCallback(cbid);
+    int power_cb_id = sceKernelCreateCallback("Power Callback", power_callback, NULL);
+    scePowerRegisterCallback(0, power_cb_id);
     sceKernelSleepThreadCB();
     return 0;
 }
@@ -473,14 +851,16 @@ static uint32_t read_buttons_with_home(void) {
 }
 
 // ============================================================================
-// 1B. INTERACTIVE ON-SCREEN ROM FILE SELECTOR (.SFC / .SMC)
+// 1B. INTERACTIVE ON-SCREEN ROM FILE SELECTOR
 // ============================================================================
-#define MAX_ROM_FILES 64
+#define MAX_ROM_FILES 256
 
 static char g_rom_list[MAX_ROM_FILES][256];
 static char g_rom_paths[MAX_ROM_FILES][256];
+static enum CoreKind g_rom_kinds[MAX_ROM_FILES];
 
-static int has_snes_rom_extension(const char *filename) {
+// Returns 1 if supported (and sets *out_kind), 0 otherwise
+static int classify_rom_extension(const char *filename, enum CoreKind *out_kind) {
     if (!filename) {
         return 0;
     }
@@ -488,57 +868,98 @@ static int has_snes_rom_extension(const char *filename) {
     if (!dot) {
         return 0;
     }
-    return (strcasecmp(dot, ".sfc") == 0 || strcasecmp(dot, ".smc") == 0);
+#if defined(CORE_UNIFIED)
+    if (strcasecmp(dot, ".sfc") == 0 || strcasecmp(dot, ".smc") == 0) {
+        if (out_kind) *out_kind = CORE_KIND_SNES;
+        return 1;
+    }
+    if (strcasecmp(dot, ".gba") == 0) {
+        if (out_kind) *out_kind = CORE_KIND_GBA;
+        return 1;
+    }
+    return 0;
+#elif defined(CORE_GPSP)
+    if (strcasecmp(dot, ".gba") == 0) {
+        if (out_kind) *out_kind = CORE_KIND_GBA;
+        return 1;
+    }
+    return 0;
+#else
+    if (strcasecmp(dot, ".sfc") == 0 || strcasecmp(dot, ".smc") == 0) {
+        if (out_kind) *out_kind = CORE_KIND_SNES;
+        return 1;
+    }
+    return 0;
+#endif
 }
 
-static int scan_rom_directory(const char *dir_path, int add_dir_prefix) {
-    SceUID dfd = sceIoDopen(dir_path);
-    if (dfd < 0) {
-        return 0;
+static void scan_rom_directory_append(const char *dir_path, int add_dir_prefix,
+                                      int recurse_depth, int *io_count) {
+    if (!io_count || *io_count >= MAX_ROM_FILES) {
+        return;
     }
 
-    int count = 0;
+    SceUID dfd = sceIoDopen(dir_path);
+    if (dfd < 0) {
+        return;
+    }
+
     SceIoDirent entry;
     memset(&entry, 0, sizeof(entry));
 
-    while (count < MAX_ROM_FILES && sceIoDread(dfd, &entry) > 0) {
+    while (*io_count < MAX_ROM_FILES && sceIoDread(dfd, &entry) > 0) {
         if (entry.d_name[0] == '.') {
             memset(&entry, 0, sizeof(entry));
             continue;
         }
         if (FIO_S_ISDIR(entry.d_stat.st_mode)) {
+            if (recurse_depth > 0) {
+                char sub_path[256];
+                if (add_dir_prefix) {
+                    snprintf(sub_path, sizeof(sub_path), "%s/%s", dir_path, entry.d_name);
+                } else {
+                    snprintf(sub_path, sizeof(sub_path), "%s", entry.d_name);
+                }
+                scan_rom_directory_append(sub_path, 1, recurse_depth - 1, io_count);
+            }
             memset(&entry, 0, sizeof(entry));
             continue;
         }
-        if (has_snes_rom_extension(entry.d_name)) {
-            strncpy(g_rom_list[count], entry.d_name, sizeof(g_rom_list[count]) - 1);
-            g_rom_list[count][sizeof(g_rom_list[count]) - 1] = '\0';
+        enum CoreKind kind = CORE_KIND_SNES;
+        if (classify_rom_extension(entry.d_name, &kind)) {
+            int idx = *io_count;
+            g_rom_kinds[idx] = kind;
+            strncpy(g_rom_list[idx], entry.d_name, sizeof(g_rom_list[idx]) - 1);
+            g_rom_list[idx][sizeof(g_rom_list[idx]) - 1] = '\0';
 
             if (add_dir_prefix) {
-                snprintf(g_rom_paths[count], sizeof(g_rom_paths[count]),
+                snprintf(g_rom_paths[idx], sizeof(g_rom_paths[idx]),
                          "%s/%s", dir_path, entry.d_name);
             } else {
-                strncpy(g_rom_paths[count], entry.d_name, sizeof(g_rom_paths[count]) - 1);
-                g_rom_paths[count][sizeof(g_rom_paths[count]) - 1] = '\0';
+                strncpy(g_rom_paths[idx], entry.d_name, sizeof(g_rom_paths[idx]) - 1);
+                g_rom_paths[idx][sizeof(g_rom_paths[idx]) - 1] = '\0';
             }
-            count++;
+            (*io_count)++;
         }
         memset(&entry, 0, sizeof(entry));
     }
 
     sceIoDclose(dfd);
-    return count;
 }
 
 // Returns 1 if a ROM was selected (path written to out_path), 0 if user chose to exit
-static int select_rom_file(char *out_path, size_t max_len) {
+static int select_rom_file(char *out_path, size_t max_len, enum CoreKind *out_kind) {
     sceIoMkdir("roms", 0777);
 
+    int count = 0;
     const char *scanned_location = "./roms/";
-    int count = scan_rom_directory("roms", 1);
-    if (count == 0) {
+    scan_rom_directory_append("roms", 1, 1, &count);
+    int roms_dir_count = count;
+    scan_rom_directory_append(".", 0, 0, &count);
+    if (roms_dir_count == 0 && count > 0) {
         scanned_location = "./";
-        count = scan_rom_directory(".", 0);
+    } else if (roms_dir_count > 0 && count > roms_dir_count) {
+        scanned_location = "./roms/ & ./";
     }
 
     SceCtrlData pad, old_pad;
@@ -547,8 +968,9 @@ static int select_rom_file(char *out_path, size_t max_len) {
     if (count == 0) {
         pspDebugScreenClear();
         pspDebugScreenSetXY(0, 0);
-        pspDebugScreenPrintf("=== PSPRA Libretro - Select SNES ROM ===\n\n");
-        pspDebugScreenPrintf("[Error] No .sfc or .smc ROM files found in ./ or ./roms/! Press START to exit.\n");
+        pspDebugScreenPrintf("=== PSPRA Libretro - Select %s ROM ===\n\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("[Error] No %s ROM files found in ./ or ./roms/! Press START to exit.\n",
+                             CORE_ROM_EXT_DESC);
 
         while (g_running) {
             sceCtrlReadBufferPositive(&pad, 1);
@@ -568,7 +990,7 @@ static int select_rom_file(char *out_path, size_t max_len) {
     while (g_running) {
         pspDebugScreenClear();
         pspDebugScreenSetXY(0, 0);
-        pspDebugScreenPrintf("=== PSPRA Libretro - Select SNES ROM ===\n");
+        pspDebugScreenPrintf("=== PSPRA Libretro - Select %s ROM ===\n", CORE_WIFI_BANNER);
         pspDebugScreenPrintf("Directory: %s (%d ROM%s found)\n\n",
                              scanned_location, count, (count == 1) ? "" : "s");
 
@@ -588,11 +1010,12 @@ static int select_rom_file(char *out_path, size_t max_len) {
         }
 
         for (int i = start_idx; i < end_idx; i++) {
-            if (i == selected) {
-                pspDebugScreenPrintf("> %s\n", g_rom_list[i]);
-            } else {
-                pspDebugScreenPrintf("  %s\n", g_rom_list[i]);
-            }
+#if defined(CORE_UNIFIED)
+            const char *tag = (g_rom_kinds[i] == CORE_KIND_GBA) ? "[GBA] " : "[SNES]";
+            pspDebugScreenPrintf("%s %s %s\n", (i == selected) ? ">" : " ", tag, g_rom_list[i]);
+#else
+            pspDebugScreenPrintf("%s %s\n", (i == selected) ? ">" : " ", g_rom_list[i]);
+#endif
         }
 
         pspDebugScreenSetXY(0, 28);
@@ -614,6 +1037,9 @@ static int select_rom_file(char *out_path, size_t max_len) {
             if (pressed & PSP_CTRL_CROSS) {
                 strncpy(out_path, g_rom_paths[selected], max_len - 1);
                 out_path[max_len - 1] = '\0';
+                if (out_kind) {
+                    *out_kind = g_rom_kinds[selected];
+                }
                 return 1;
             }
             if (pressed & PSP_CTRL_START) {
@@ -638,6 +1064,17 @@ typedef struct {
 } WifiProfile;
 
 static int g_apctl_handler_id = -1;
+static int g_wifi_initialized = 0;
+static int g_active_wifi_profile = 1;
+
+enum WifiResumeState {
+    WIFI_RESUME_IDLE = 0,
+    WIFI_RESUME_WAIT_HARDWARE,
+    WIFI_RESUME_CONNECTING
+};
+
+static enum WifiResumeState g_wifi_resume_state = WIFI_RESUME_IDLE;
+static uint32_t g_wifi_resume_start_us = 0;
 
 static void apctl_event_handler(int oldState, int newState, int event, int error, void *pArg) {
     (void)pArg;
@@ -682,6 +1119,7 @@ static int psp_wifi_init(void) {
     }
 
     g_apctl_handler_id = sceNetApctlAddHandler(apctl_event_handler, NULL);
+    g_wifi_initialized = 1;
     return 1;
 }
 
@@ -732,6 +1170,7 @@ static int psp_wifi_connect_profile(const WifiProfile *profile) {
         }
 
         if (state == PSP_NET_APCTL_STATE_GOT_IP) {
+            g_active_wifi_profile = profile->id;
             union SceNetApctlInfo info;
             if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_IP, &info) == 0) {
                 pspDebugScreenPrintf("[Net] Connected! PSP IP: %s\n", info.ip);
@@ -811,7 +1250,7 @@ static int psp_wifi_select_and_connect(void) {
     while (g_running) {
         pspDebugScreenClear();
         pspDebugScreenPrintf("==================================================\n");
-        pspDebugScreenPrintf("   PSPRA SNES9x2005 - Select Wi-Fi Network        \n");
+        pspDebugScreenPrintf("   PSPRA %s - Select Wi-Fi Network\n", CORE_WIFI_BANNER);
         pspDebugScreenPrintf("==================================================\n");
         pspDebugScreenPrintf("[Info] User: %s | Proxy: %s:%d | Default Profile: #%d\n\n",
                              cfg->username, cfg->proxy_ip, cfg->proxy_port, cfg->wifi_profile);
@@ -915,6 +1354,9 @@ static int psp_wifi_select_and_connect(void) {
 }
 
 static void psp_wifi_shutdown(void) {
+    if (!g_wifi_initialized) {
+        return;
+    }
     if (g_apctl_handler_id >= 0) {
         sceNetApctlDelHandler(g_apctl_handler_id);
         g_apctl_handler_id = -1;
@@ -925,6 +1367,54 @@ static void psp_wifi_shutdown(void) {
     sceNetTerm();
     sceUtilityUnloadModule(PSP_MODULE_NET_INET);
     sceUtilityUnloadModule(PSP_MODULE_NET_COMMON);
+    g_wifi_initialized = 0;
+}
+
+static void handle_system_resume_and_wifi(void) {
+    if (g_system_resumed) {
+        g_system_resumed = 0;
+        // Re-assert 333/166 MHz CPU/Bus clock after waking from PSP Standby
+        scePowerSetClockFrequency(333, 333, 166);
+        if (g_wifi_initialized && pspra_config_has_valid_credentials()) {
+            g_wifi_resume_state = WIFI_RESUME_WAIT_HARDWARE;
+            g_wifi_resume_start_us = sceKernelGetSystemTimeLow();
+        }
+    }
+
+    if (g_wifi_resume_state == WIFI_RESUME_WAIT_HARDWARE) {
+        uint32_t elapsed_us = sceKernelGetSystemTimeLow() - g_wifi_resume_start_us;
+        if (elapsed_us >= 500000u) {
+            int ap_state = 0;
+            if (sceNetApctlGetState(&ap_state) == 0 &&
+                ap_state == PSP_NET_APCTL_STATE_DISCONNECTED) {
+                const pspra_config_t *cfg = pspra_config_get();
+                int profile_id = (g_active_wifi_profile > 0)
+                                     ? g_active_wifi_profile
+                                     : cfg->wifi_profile;
+                if (sceNetApctlConnect(profile_id) >= 0) {
+                    set_status_toast("Wi-Fi Reconnecting...", 0);
+                    g_wifi_resume_state = WIFI_RESUME_CONNECTING;
+                    g_wifi_resume_start_us = sceKernelGetSystemTimeLow();
+                } else {
+                    g_wifi_resume_state = WIFI_RESUME_IDLE;
+                }
+            } else {
+                g_wifi_resume_state = WIFI_RESUME_IDLE;
+            }
+        }
+    } else if (g_wifi_resume_state == WIFI_RESUME_CONNECTING) {
+        int ap_state = 0;
+        if (sceNetApctlGetState(&ap_state) == 0 &&
+            ap_state == PSP_NET_APCTL_STATE_GOT_IP) {
+            set_status_toast("Wi-Fi Restored", 0);
+            g_wifi_resume_state = WIFI_RESUME_IDLE;
+        } else {
+            uint32_t elapsed_us = sceKernelGetSystemTimeLow() - g_wifi_resume_start_us;
+            if (elapsed_us >= 15000000u) {
+                g_wifi_resume_state = WIFI_RESUME_IDLE;
+            }
+        }
+    }
 }
 
 // ============================================================================
@@ -978,14 +1468,51 @@ static bool environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY: {
             const char **dir = (const char **)data;
             if (dir) {
-                *dir = SYSTEM_DIR_PATH;
+                *dir = SAVE_DIR_PATH;
                 return true;
             }
             return false;
         }
 
+        case RETRO_ENVIRONMENT_SET_MEMORY_MAPS: {
+            const struct retro_memory_map *mmap = (const struct retro_memory_map *)data;
+            if (!mmap || (!mmap->descriptors && mmap->num_descriptors > 0)) {
+                return false;
+            }
+            unsigned count = (mmap->num_descriptors > MAX_MEM_DESCS)
+                                 ? MAX_MEM_DESCS
+                                 : mmap->num_descriptors;
+            if (count > 0) {
+                memcpy(g_mem_descs, mmap->descriptors,
+                       count * sizeof(struct retro_memory_descriptor));
+            }
+            g_num_mem_descs = count;
+            return true;
+        }
+
         case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
             return true;
+
+        case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            struct retro_variable *var = (struct retro_variable *)data;
+            if (!var || !var->key) {
+                return false;
+            }
+            if (strcmp(var->key, "gpsp_drc") == 0) {
+                var->value = "enabled";
+                return true;
+            }
+            if (strcmp(var->key, "gpsp_sound_rate") == 0) {
+                var->value = "32768";
+                return true;
+            }
+            if (strcmp(var->key, "gpsp_color_correction") == 0 ||
+                strcmp(var->key, "gpsp_interframe_blending") == 0) {
+                var->value = "disabled";
+                return true;
+            }
+            return false;
+        }
 
         case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE: {
             int *val = (int *)data;
@@ -1001,21 +1528,40 @@ static bool environment_cb(unsigned cmd, void *data) {
     }
 }
 
+static void present_frame_vsync(int wait_vblank) {
+    void *fb_ptr = (void *)((uintptr_t)PSP_VRAM_BASE + g_fb_offsets[g_fb_idx]);
+    // Queue atomic hardware flip at next VBlank (never mid-scanline)
+    sceDisplaySetFrameBuf(fb_ptr, PSP_VRAM_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
+                          PSP_DISPLAY_SETBUF_NEXTFRAME);
+    if (wait_vblank) {
+        sceDisplayWaitVblankStart();
+    }
+    g_fb_idx = (g_fb_idx + 1) % 3;
+    g_draw_buffer_rel = (void *)g_fb_offsets[g_fb_idx];
+}
+
 static void gu_render_game_texture(unsigned tex_w, unsigned tex_h,
-                                   const void *src_data, size_t src_pitch) {
+                                   const void *src_data, size_t src_pitch,
+                                   int sync_after) {
+    sceGuSync(0, 0);
     sceGuStart(GU_DIRECT, gu_list);
+    sceGuDrawBuffer(GU_PSM_5650, (void *)g_fb_offsets[g_fb_idx], 512);
 
     if (src_data != NULL) {
-        // Upload SNES BGR555 framebuffer directly into fast EDRAM VRAM via GE DMA
+        // Upload BGR555 framebuffer directly into fast EDRAM VRAM via GE DMA
         sceGuCopyImage(GU_PSM_5551, 0, 0, (int)tex_w, (int)tex_h,
                        (int)(src_pitch >> 1), (void *)src_data,
                        0, 0, 512, PSP_TEX_VRAM_ADDR);
         sceGuTexSync();
+        sceGuTexFlush();
     }
 
-    if (g_video_scale != 2) {
+    if (g_video_scale != 2 && (g_clear_frames > 0 || src_data == NULL)) {
         sceGuClearColor(0x00000000);
         sceGuClear(GU_COLOR_BUFFER_BIT);
+        if (g_clear_frames > 0) {
+            g_clear_frames--;
+        }
     }
 
     sceGuTexMode(GU_PSM_5551, 0, 0, 0);
@@ -1038,10 +1584,16 @@ static void gu_render_game_texture(unsigned tex_w, unsigned tex_h,
         dst_x = 0;
         dst_y = 0;
     } else {
-        // Mode 1: 4:3 Aspect Ratio (Default)
+        // Mode 1: Native Aspect Ratio (4:3 -> 362x272 for SNES, 3:2 -> 408x272 for GBA)
+        float ar = (g_core_aspect_ratio > 0.0f)
+                       ? g_core_aspect_ratio
+                       : ((tex_h > 0) ? ((float)tex_w / (float)tex_h) : CORE_DEFAULT_AR);
         dst_h = PSP_SCREEN_HEIGHT;
-        dst_w = (PSP_SCREEN_HEIGHT * 4) / 3; // 362 px
-        dst_x = (PSP_SCREEN_WIDTH - dst_w) / 2;
+        dst_w = (short)((float)PSP_SCREEN_HEIGHT * ar);
+        if (dst_w > PSP_SCREEN_WIDTH) {
+            dst_w = PSP_SCREEN_WIDTH;
+        }
+        dst_x = (short)((PSP_SCREEN_WIDTH - dst_w) / 2);
         dst_y = 0;
     }
 
@@ -1063,36 +1615,13 @@ static void gu_render_game_texture(unsigned tex_w, unsigned tex_h,
     }
 
     sceGuFinish();
-    sceGuSync(0, 0);
+    if (sync_after) {
+        sceGuSync(0, 0);
+    }
 }
 
 static void video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
-    const void *upload_src = NULL;
-    unsigned tex_w = g_last_tex_w;
-    unsigned tex_h = g_last_tex_h;
-
-    if (data != NULL && width > 0 && height > 0) {
-        tex_w = (width > 512) ? 512 : width;
-        tex_h = (height > 512) ? 512 : height;
-        g_last_tex_w = tex_w;
-        g_last_tex_h = tex_h;
-
-        // Flush only the rendered frame range so the rest of the CPU D-cache stays hot
-        uintptr_t start = (uintptr_t)data & ~(uintptr_t)63;
-        uintptr_t end = ((uintptr_t)data + (size_t)tex_h * pitch + 63u) & ~(uintptr_t)63;
-        sceKernelDcacheWritebackRange((const void *)start, (unsigned int)(end - start));
-        upload_src = data;
-    }
-
-    const char *notif = pspra_get_active_notification();
-    if (notif == NULL && g_sram_osd_frames > 0) {
-        notif = "SRAM Saved";
-    }
-    int need_cpu_osd = (g_show_fps || notif != NULL);
-
-    gu_render_game_texture(tex_w, tex_h, upload_src, pitch);
-
-    // Update FPS counter over 500 ms windows
+    // Update FPS counter over 500 ms windows (counts emulated frames, including skipped frames)
     uint32_t now_us = sceKernelGetSystemTimeLow();
     if (g_fps_last_us == 0) {
         g_fps_last_us = now_us;
@@ -1104,6 +1633,39 @@ static void video_refresh_cb(const void *data, unsigned width, unsigned height, 
         g_fps_frame_count = 0;
         g_fps_last_us = now_us;
     }
+
+    // Skip GPU upload and swap completely on frameskipped/duplicate frames
+    if (data == NULL || width == 0 || height == 0) {
+        return;
+    }
+
+    unsigned tex_w = (width > 512) ? 512 : width;
+    unsigned tex_h = (height > 512) ? 512 : height;
+    g_last_tex_w = tex_w;
+    g_last_tex_h = tex_h;
+
+    // Flush only the rendered frame range so the rest of the CPU D-cache stays hot
+    uintptr_t start = (uintptr_t)data & ~(uintptr_t)63;
+    uintptr_t end = ((uintptr_t)data + (size_t)tex_h * pitch + 63u) & ~(uintptr_t)63;
+    sceKernelDcacheWritebackRange((const void *)start, (unsigned int)(end - start));
+
+    const char *notif = pspra_get_active_notification();
+    if (notif == NULL && g_status_toast_frames > 0 && g_status_toast[0] != '\0') {
+        notif = g_status_toast;
+    } else if (notif == NULL && g_sram_osd_frames > 0) {
+        notif = "SRAM Saved";
+    }
+    static int prev_osd_mask = 0;
+    int osd_mask = (g_show_fps ? 1 : 0) | (notif != NULL ? 2 : 0);
+    if ((prev_osd_mask & ~osd_mask) != 0) {
+        g_clear_frames = 3;
+    }
+    prev_osd_mask = osd_mask;
+    int need_cpu_osd = (osd_mask != 0);
+
+    // Always wait for GE completion before presenting so the back buffer is complete
+    // and the core's framebuffer is no longer being read by GE DMA.
+    gu_render_game_texture(tex_w, tex_h, data, pitch, 1);
 
     // Render OSD FPS counter, achievement banner, or status toast directly onto VRAM
     if (need_cpu_osd) {
@@ -1120,10 +1682,277 @@ static void video_refresh_cb(const void *data, unsigned width, unsigned height, 
         }
     }
 
-    g_draw_buffer_rel = sceGuSwapBuffers();
+    // Defer buffer swap to the main loop's VBlank sync point to eliminate mid-frame tearing
+    g_frame_pending_swap = 1;
 }
 
-#define HOME_MENU_ITEMS 5
+#define HOME_MENU_ITEMS        11
+#define MAX_ACHIEVEMENT_LIST   256
+#define ACH_VISIBLE_ROWS       7
+
+static uint32_t read_menu_buttons(void);
+
+static void draw_wrapped_text(uint16_t *vram, int x, int y, int max_chars,
+                              int max_lines, int line_h,
+                              const char *text, uint16_t color) {
+    if (!text || text[0] == '\0' || max_chars <= 0 || max_lines <= 0) {
+        return;
+    }
+
+    const char *p = text;
+    for (int line = 0; line < max_lines && *p != '\0'; line++) {
+        while (*p == ' ') {
+            p++;
+        }
+        if (*p == '\0') {
+            break;
+        }
+
+        int len = (int)strlen(p);
+        int take = (len <= max_chars) ? len : max_chars;
+        if (len > max_chars) {
+            int split = -1;
+            for (int k = max_chars; k > 0; k--) {
+                if (p[k] == ' ') {
+                    split = k;
+                    break;
+                }
+            }
+            if (split > 0) {
+                take = split;
+            }
+        }
+
+        char line_buf[64];
+        if (take >= (int)sizeof(line_buf)) {
+            take = (int)sizeof(line_buf) - 1;
+        }
+        memcpy(line_buf, p, (size_t)take);
+        line_buf[take] = '\0';
+        vram_draw_text(vram, x, y + line * line_h, line_buf, color);
+        p += take;
+    }
+}
+
+static void draw_achievements_screen(uint16_t *vram,
+                                     const pspra_achievement_info_t *list,
+                                     int count, int unlocked_count,
+                                     int earned_points, int total_points,
+                                     int selected, int scroll_offset,
+                                     int alloc_failed) {
+    const uint16_t panel_bg     = 0x1861; // Dark navy-slate (BGR565)
+    const uint16_t header_bg    = 0x28A3; // Header bar
+    const uint16_t footer_bg    = 0x1041; // Darker description box
+    const uint16_t border_color = 0x06BF; // Gold accent
+    const uint16_t div_color    = 0x39E7; // Subtle divider
+    const uint16_t sel_bg       = 0x4186; // Highlighted row background
+    const uint16_t title_color  = 0x07FF; // Bright yellow/gold
+    const uint16_t text_normal  = 0xFFFF; // White
+    const uint16_t text_hint    = 0xBDF7; // Light grey
+    const uint16_t color_green  = 0x07E0; // Unlocked highlight
+    const uint16_t color_dim    = 0x8410; // Locked dimmed grey
+    const uint16_t color_hc     = 0x319F; // Coral red [HARDCORE]
+    const uint16_t color_sc     = 0xFE8C; // Cyan [SOFTCORE]
+
+    const int box_x = 8;
+    const int box_y = 6;
+    const int box_w = 464;
+    const int box_h = 260;
+
+    vram_dim_screen(vram);
+
+    vram_fill_rect(vram, box_x, box_y, box_w, box_h, panel_bg);
+    vram_fill_rect(vram, box_x, box_y, box_w, 34, header_bg);
+    vram_fill_rect(vram, box_x, box_y + 34, box_w, 1, border_color);
+    vram_draw_rect_border(vram, box_x, box_y, box_w, box_h, border_color);
+
+    const int is_hardcore =
+        (pspra_config_get()->hardcore_mode || pspra_is_hardcore_enabled()) ? 1 : 0;
+    const char *hc_badge = is_hardcore ? "[HARDCORE]" : "[SOFTCORE]";
+    uint16_t hc_color = is_hardcore ? color_hc : color_sc;
+
+    const char *raw_title = pspra_get_game_title();
+    char hdr_title[44];
+    snprintf(hdr_title, sizeof(hdr_title), "%s",
+             (raw_title && raw_title[0] != '\0') ? raw_title : "RetroAchievements");
+    if ((int)strlen(hdr_title) > 42) {
+        hdr_title[39] = '.';
+        hdr_title[40] = '.';
+        hdr_title[41] = '.';
+        hdr_title[42] = '\0';
+    }
+    vram_draw_text(vram, box_x + 10, box_y + 6, hdr_title, title_color);
+    vram_draw_text(vram, box_x + box_w - 10 - (int)strlen(hc_badge) * 8,
+                   box_y + 6, hc_badge, hc_color);
+
+    char prog_buf[64];
+    if (count > 0) {
+        snprintf(prog_buf, sizeof(prog_buf),
+                 "Unlocked: %d/%d | Points: %d/%d",
+                 unlocked_count, count, earned_points, total_points);
+    } else {
+        snprintf(prog_buf, sizeof(prog_buf), "Status: Offline or Unsupported ROM");
+    }
+    vram_draw_text(vram, box_x + 10, box_y + 20, prog_buf, text_hint);
+
+    if (count > 0) {
+        char idx_buf[20];
+        snprintf(idx_buf, sizeof(idx_buf), "%d/%d", selected + 1, count);
+        vram_draw_text(vram, box_x + box_w - 10 - (int)strlen(idx_buf) * 8,
+                       box_y + 20, idx_buf, text_normal);
+    }
+
+    if (alloc_failed) {
+        const char *err = "Out of memory loading achievements";
+        vram_draw_text(vram, box_x + (box_w - (int)strlen(err) * 8) / 2,
+                       box_y + 116, err, color_hc);
+    } else if (count <= 0) {
+        const char *msg = "No achievements loaded (Offline or Unsupported ROM)";
+        vram_draw_text(vram, box_x + (box_w - (int)strlen(msg) * 8) / 2,
+                       box_y + 116, msg, text_hint);
+    } else {
+        for (int row = 0; row < ACH_VISIBLE_ROWS; row++) {
+            int idx = scroll_offset + row;
+            if (idx >= count) {
+                break;
+            }
+            const pspra_achievement_info_t *ach = &list[idx];
+            int row_y = box_y + 42 + row * 18;
+            int is_sel = (idx == selected);
+
+            if (is_sel) {
+                vram_fill_rect(vram, box_x + 6, row_y - 2, box_w - 12, 15, sel_bg);
+                vram_draw_rect_border(vram, box_x + 6, row_y - 2, box_w - 12, 15, border_color);
+            }
+
+            const char *tag = ach->unlocked ? "[UNLOCKED]" : "[LOCKED]  ";
+            uint16_t tag_color = ach->unlocked ? color_green : (is_sel ? text_hint : color_dim);
+            vram_draw_text(vram, box_x + 10, row_y + 2, tag, tag_color);
+
+            char suffix[32];
+            if (ach->is_missable) {
+                snprintf(suffix, sizeof(suffix), " (%u pts) [MISSABLE]", ach->points);
+            } else {
+                snprintf(suffix, sizeof(suffix), " (%u pts)", ach->points);
+            }
+
+            int max_title = 44 - (int)strlen(suffix);
+            if (max_title < 4) {
+                max_title = 4;
+            }
+
+            char trunc_title[48];
+            if ((int)strlen(ach->title) > max_title) {
+                int copy_len = max_title - 3;
+                if (copy_len < 1) copy_len = 1;
+                memcpy(trunc_title, ach->title, (size_t)copy_len);
+                memcpy(trunc_title + copy_len, "...", 4);
+            } else {
+                snprintf(trunc_title, sizeof(trunc_title), "%s", ach->title);
+            }
+
+            char row_buf[64];
+            snprintf(row_buf, sizeof(row_buf), "%s%s", trunc_title, suffix);
+            uint16_t row_color = is_sel ? title_color : (ach->unlocked ? text_normal : text_hint);
+            vram_draw_text(vram, box_x + 98, row_y + 2, row_buf, row_color);
+        }
+
+        // Footer description box for the currently selected achievement
+        const pspra_achievement_info_t *sel_ach = &list[selected];
+        const int fbox_x = box_x + 6;
+        const int fbox_y = box_y + 170;
+        const int fbox_w = box_w - 12;
+        const int fbox_h = 66;
+        vram_fill_rect(vram, fbox_x, fbox_y, fbox_w, fbox_h, footer_bg);
+        vram_draw_rect_border(vram, fbox_x, fbox_y, fbox_w, fbox_h, div_color);
+
+        char full_hdr[56];
+        if (sel_ach->is_missable) {
+            snprintf(full_hdr, sizeof(full_hdr), "%s (%u pts) [MISSABLE]",
+                     sel_ach->title, sel_ach->points);
+        } else {
+            snprintf(full_hdr, sizeof(full_hdr), "%s (%u pts)",
+                     sel_ach->title, sel_ach->points);
+        }
+        vram_draw_text(vram, fbox_x + 6, fbox_y + 4, full_hdr, title_color);
+        draw_wrapped_text(vram, fbox_x + 6, fbox_y + 16, 54, 4, 12,
+                          sel_ach->description, text_normal);
+    }
+
+    const char *hints = "[UP/DOWN] Nav  [L/R] Page +/-5  [O/TRIANGLE] Back";
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hints) * 8) / 2,
+                   box_y + 244, hints, text_hint);
+}
+
+static uint32_t run_achievements_screen(void) {
+    pspra_achievement_info_t *list = (pspra_achievement_info_t *)malloc(
+        MAX_ACHIEVEMENT_LIST * sizeof(pspra_achievement_info_t));
+    int count = 0;
+    int unlocked_count = 0;
+    int total_points = 0;
+    int earned_points = 0;
+    int alloc_failed = (list == NULL) ? 1 : 0;
+
+    if (list) {
+        count = pspra_get_achievements(list, MAX_ACHIEVEMENT_LIST,
+                                       &unlocked_count, &total_points, &earned_points);
+    }
+
+    int selected = 0;
+    int scroll_offset = 0;
+    int open = 1;
+    uint32_t prev_btns = read_menu_buttons();
+
+    while (g_running && open) {
+        uint32_t btns = read_menu_buttons();
+        uint32_t pressed = btns & ~prev_btns;
+        prev_btns = btns;
+
+        if (count > 0) {
+            if (pressed & PSP_CTRL_UP) {
+                selected = (selected + count - 1) % count;
+            }
+            if (pressed & PSP_CTRL_DOWN) {
+                selected = (selected + 1) % count;
+            }
+            if (pressed & PSP_CTRL_LTRIGGER) {
+                selected -= 5;
+                if (selected < 0) {
+                    selected = 0;
+                }
+            }
+            if (pressed & PSP_CTRL_RTRIGGER) {
+                selected += 5;
+                if (selected >= count) {
+                    selected = count - 1;
+                }
+            }
+
+            if (selected < scroll_offset) {
+                scroll_offset = selected;
+            } else if (selected >= scroll_offset + ACH_VISIBLE_ROWS) {
+                scroll_offset = selected - ACH_VISIBLE_ROWS + 1;
+            }
+        }
+
+        if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE | PSP_CTRL_HOME)) {
+            open = 0;
+        }
+
+        gu_render_game_texture(g_last_tex_w, g_last_tex_h, NULL, 0, 1);
+        uint16_t *vram = (uint16_t *)((uintptr_t)PSP_VRAM_BASE + (uintptr_t)g_draw_buffer_rel);
+        draw_achievements_screen(vram, list, count, unlocked_count,
+                                 earned_points, total_points,
+                                 selected, scroll_offset, alloc_failed);
+
+        present_frame_vsync(1);
+    }
+
+    if (list) {
+        free(list);
+    }
+    return prev_btns;
+}
 
 static void draw_home_menu(uint16_t *vram, int selected) {
     const uint16_t panel_bg     = 0x1861; // Dark navy-slate in BGR565
@@ -1134,55 +1963,85 @@ static void draw_home_menu(uint16_t *vram, int selected) {
     const uint16_t title_color  = 0x07FF; // Bright yellow/gold
     const uint16_t text_normal  = 0xFFFF; // White
     const uint16_t text_hint    = 0xBDF7; // Light grey
+    const uint16_t text_locked  = 0x8410; // Dimmed grey for locked item
+    const uint16_t text_warn    = 0x319F; // Coral red warning
+    const uint16_t text_ok      = 0x07E0; // Green confirmation
 
-    const int box_x = 64;
-    const int box_y = 41;
-    const int box_w = 352;
-    const int box_h = 190;
+    const int box_x = 40;
+    const int box_y = 8;
+    const int box_w = 400;
+    const int box_h = 256;
 
     // Dim the live game frame behind the menu so video changes are visible in real time
     vram_dim_screen(vram);
 
     vram_fill_rect(vram, box_x, box_y, box_w, box_h, panel_bg);
-    vram_fill_rect(vram, box_x, box_y, box_w, 22, header_bg);
-    vram_fill_rect(vram, box_x, box_y + 22, box_w, 1, border_color);
+    vram_fill_rect(vram, box_x, box_y, box_w, 20, header_bg);
+    vram_fill_rect(vram, box_x, box_y + 20, box_w, 1, border_color);
     vram_draw_rect_border(vram, box_x, box_y, box_w, box_h, border_color);
 
-    const char *title = "PSPRA SNES - HOME MENU";
+    const char *title = active_core_menu_title();
     int title_x = box_x + (box_w - (int)strlen(title) * 8) / 2;
-    vram_draw_text(vram, title_x, box_y + 7, title, title_color);
+    vram_draw_text(vram, title_x, box_y + 6, title, title_color);
 
-    const char *scale_label = "4:3 (Aspect)";
+    char scale_1x1_buf[24];
+    const char *scale_label = active_core_aspect_label();
     if (g_video_scale == 0) {
-        scale_label = "1:1 (256x224)";
+        snprintf(scale_1x1_buf, sizeof(scale_1x1_buf), "1:1 (%ux%u)",
+                 (unsigned)g_last_tex_w, (unsigned)g_last_tex_h);
+        scale_label = scale_1x1_buf;
     } else if (g_video_scale == 2) {
         scale_label = "Fullscreen";
     }
     const char *filter_label = g_bilinear_filter ? "Bilinear" : "Nearest";
     const char *fps_label = g_show_fps ? "On" : "Off";
+    const char *ctrl_label = g_button_layout ? "Square/Cross" : "Cross/Circle";
+    const int is_hardcore =
+        (pspra_config_get()->hardcore_mode || pspra_is_hardcore_enabled()) ? 1 : 0;
 
-    char items[HOME_MENU_ITEMS][44];
+    char items[HOME_MENU_ITEMS][48];
     snprintf(items[0], sizeof(items[0]), "Resume Game");
-    snprintf(items[1], sizeof(items[1]), "Resolution:   < %s >", scale_label);
-    snprintf(items[2], sizeof(items[2]), "Video Filter: < %s >", filter_label);
-    snprintf(items[3], sizeof(items[3]), "FPS Counter:  < %s >", fps_label);
-    snprintf(items[4], sizeof(items[4]), "Exit to XMB");
+    snprintf(items[1], sizeof(items[1]), "State Slot:   < %d >", g_state_slot);
+    snprintf(items[2], sizeof(items[2]), "Save State (Slot %d)", g_state_slot);
+    if (is_hardcore) {
+        snprintf(items[3], sizeof(items[3]), "Load State [Locked - Hardcore]");
+    } else {
+        snprintf(items[3], sizeof(items[3]), "Load State (Slot %d)", g_state_slot);
+    }
+    snprintf(items[4], sizeof(items[4]), "Achievements");
+    snprintf(items[5], sizeof(items[5]), "Resolution:   < %s >", scale_label);
+    snprintf(items[6], sizeof(items[6]), "Video Filter: < %s >", filter_label);
+    snprintf(items[7], sizeof(items[7]), "FPS Counter:  < %s >", fps_label);
+    snprintf(items[8], sizeof(items[8]), "Controls:     [%s]", ctrl_label);
+    snprintf(items[9], sizeof(items[9]), "Close Content / Load ROM");
+    snprintf(items[10], sizeof(items[10]), "Exit to XMB");
 
     for (int i = 0; i < HOME_MENU_ITEMS; i++) {
-        int row_y = box_y + 32 + i * 22;
+        int row_y = box_y + 25 + i * 16;
+        uint16_t row_color = (i == 3 && is_hardcore) ? text_locked : text_normal;
         if (i == selected) {
-            vram_fill_rect(vram, box_x + 8, row_y - 3, box_w - 16, 16, sel_bg);
-            vram_draw_rect_border(vram, box_x + 8, row_y - 3, box_w - 16, 16, border_color);
+            vram_fill_rect(vram, box_x + 8, row_y - 2, box_w - 16, 13, sel_bg);
+            vram_draw_rect_border(vram, box_x + 8, row_y - 2, box_w - 16, 13, border_color);
             vram_draw_text(vram, box_x + 14, row_y + 1, ">", title_color);
-            vram_draw_text(vram, box_x + 28, row_y + 1, items[i], title_color);
+            vram_draw_text(vram, box_x + 28, row_y + 1, items[i],
+                           (i == 3 && is_hardcore) ? text_warn : title_color);
         } else {
-            vram_draw_text(vram, box_x + 28, row_y + 1, items[i], text_normal);
+            vram_draw_text(vram, box_x + 28, row_y + 1, items[i], row_color);
         }
     }
 
-    vram_fill_rect(vram, box_x + 12, box_y + 144, box_w - 24, 1, div_color);
-    vram_draw_text(vram, box_x + 28, box_y + 153, "[UP/DOWN] Select  [LEFT/RIGHT] Change", text_hint);
-    vram_draw_text(vram, box_x + 32, box_y + 167, "[X/O] Confirm     [HOME] Resume Game", text_hint);
+    vram_fill_rect(vram, box_x + 12, box_y + 201, box_w - 24, 1, div_color);
+    if (g_menu_status_msg[0] != '\0') {
+        uint16_t status_color = g_menu_status_is_error ? text_warn : text_ok;
+        int sx = box_x + (box_w - (int)strlen(g_menu_status_msg) * 8) / 2;
+        if (sx < box_x + 8) sx = box_x + 8;
+        vram_draw_text(vram, sx, box_y + 207, g_menu_status_msg, status_color);
+    }
+
+    const char *hint1 = "[UP/DN] Select  [L/R] Change  [X/O] Confirm";
+    const char *hint2 = "[HOME / TRIANGLE] Resume Game";
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint1) * 8) / 2, box_y + 223, hint1, text_hint);
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint2) * 8) / 2, box_y + 237, hint2, text_hint);
 }
 
 static uint32_t read_menu_buttons(void) {
@@ -1200,11 +2059,16 @@ static uint32_t read_menu_buttons(void) {
 
 static void adjust_home_menu_option(int selected, int delta) {
     if (selected == 1) {
+        g_state_slot = (g_state_slot + 10 + delta) % 10;
+    } else if (selected == 5) {
         g_video_scale = (g_video_scale + 3 + delta) % 3;
-    } else if (selected == 2) {
+        g_clear_frames = 3;
+    } else if (selected == 6) {
         g_bilinear_filter = !g_bilinear_filter;
-    } else if (selected == 3) {
+    } else if (selected == 7) {
         g_show_fps = !g_show_fps;
+    } else if (selected == 8) {
+        g_button_layout = !g_button_layout;
     }
 }
 
@@ -1212,8 +2076,19 @@ static void run_home_menu(void) {
     int selected = 0;
     int menu_open = 1;
     uint32_t prev_btns = read_menu_buttons() | PSP_CTRL_HOME;
+    g_menu_status_msg[0] = '\0';
+    g_menu_status_is_error = 0;
 
     while (g_running && menu_open) {
+        if (g_system_suspending) {
+            save_sram_to_disk(g_sram_path);
+            while (g_running && g_system_suspending) {
+                sceKernelDelayThread(50 * 1000);
+            }
+            continue;
+        }
+        handle_system_resume_and_wifi();
+
         uint32_t btns = read_menu_buttons();
         uint32_t pressed = btns & ~prev_btns;
         prev_btns = btns;
@@ -1233,7 +2108,19 @@ static void run_home_menu(void) {
         if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) {
             if (selected == 0) {
                 menu_open = 0;
+            } else if (selected == 2) {
+                save_state_slot(g_state_slot);
+            } else if (selected == 3) {
+                if (load_state_slot(g_state_slot)) {
+                    menu_open = 0;
+                }
             } else if (selected == 4) {
+                prev_btns = run_achievements_screen();
+                continue;
+            } else if (selected == 9) {
+                g_close_content_requested = 1;
+                menu_open = 0;
+            } else if (selected == 10) {
                 save_sram_to_disk(g_sram_path);
                 g_running = 0;
                 menu_open = 0;
@@ -1246,12 +2133,11 @@ static void run_home_menu(void) {
         }
 
         // Re-render game frame behind the menu so resolution/filter changes show immediately
-        gu_render_game_texture(g_last_tex_w, g_last_tex_h, NULL, 0);
+        gu_render_game_texture(g_last_tex_w, g_last_tex_h, NULL, 0, 1);
         uint16_t *vram = (uint16_t *)((uintptr_t)PSP_VRAM_BASE + (uintptr_t)g_draw_buffer_rel);
         draw_home_menu(vram, selected);
 
-        sceDisplayWaitVblankStart();
-        g_draw_buffer_rel = sceGuSwapBuffers();
+        present_frame_vsync(1);
     }
 
     // Wait for menu action buttons to be released so they don't leak into gameplay
@@ -1263,6 +2149,7 @@ static void run_home_menu(void) {
         }
         g_joypad_mask = 0;
     }
+    g_clear_frames = 3;
     g_fps_frame_count = 0;
     g_fps_last_us = sceKernelGetSystemTimeLow();
 }
@@ -1273,10 +2160,66 @@ static void audio_sample_cb(int16_t left, int16_t right) {
 }
 
 static size_t audio_sample_batch_cb(const int16_t *data, size_t frames) {
-    if (g_audio_ch >= 0 && data != NULL && frames >= AUDIO_SAMPLES) {
+#if defined(CORE_GPSP) || defined(CORE_UNIFIED)
+    if (g_active_core == CORE_KIND_GBA) {
+        const int out_samples = 704;
+        if (g_audio_ch >= 0 && data != NULL && frames > 0) {
+            uint32_t step = (uint32_t)(((uint64_t)g_core_sample_rate << 16) / PSP_AUDIO_RATE);
+            uint32_t pos = g_audio_resample_phase;
+            uint32_t limit = (uint32_t)frames << 16;
+
+            while (pos < limit) {
+                uint32_t idx = pos >> 16;
+                uint32_t frac = pos & 0xFFFFu;
+                uint32_t idx_next = (idx + 1 < frames) ? (idx + 1) : idx;
+
+                int32_t l0 = data[idx * 2];
+                int32_t r0 = data[idx * 2 + 1];
+                int32_t l1 = data[idx_next * 2];
+                int32_t r1 = data[idx_next * 2 + 1];
+
+                int16_t out_l = (int16_t)(l0 + (((l1 - l0) * (int32_t)frac) >> 16));
+                int16_t out_r = (int16_t)(r0 + (((r1 - r0) * (int32_t)frac) >> 16));
+
+                uint32_t w = g_audio_ring_write;
+                uint32_t r = g_audio_ring_read;
+                if ((w - r) < AUDIO_RING_FRAMES) {
+                    uint32_t slot = w & (AUDIO_RING_FRAMES - 1);
+                    g_audio_ring[slot * 2] = out_l;
+                    g_audio_ring[slot * 2 + 1] = out_r;
+                    g_audio_ring_write = w + 1;
+                }
+                pos += step;
+            }
+            g_audio_resample_phase = pos - limit;
+
+            // Keep latency bounded if audio accumulates above ~3 frames
+            uint32_t buffered = g_audio_ring_write - g_audio_ring_read;
+            if (buffered > (uint32_t)(out_samples * 3)) {
+                g_audio_ring_read = g_audio_ring_write - (uint32_t)(out_samples * 2);
+                buffered = (uint32_t)(out_samples * 2);
+            }
+
+            if (buffered >= (uint32_t)out_samples && sceAudioGetChannelRestLen(g_audio_ch) == 0) {
+                int16_t *dst = g_audio_buf[g_audio_buf_idx];
+                uint32_t r = g_audio_ring_read;
+                for (int i = 0; i < out_samples; i++) {
+                    uint32_t slot = (r + (uint32_t)i) & (AUDIO_RING_FRAMES - 1);
+                    dst[i * 2] = g_audio_ring[slot * 2];
+                    dst[i * 2 + 1] = g_audio_ring[slot * 2 + 1];
+                }
+                g_audio_ring_read = r + (uint32_t)out_samples;
+                sceAudioOutput(g_audio_ch, PSP_AUDIO_VOLUME_MAX, dst);
+                g_audio_buf_idx ^= 1;
+            }
+        }
+        return frames;
+    }
+#endif
+    if (g_audio_ch >= 0 && data != NULL && frames >= 512) {
         // Non-blocking check: only submit when the hardware channel is ready
         if (sceAudioGetChannelRestLen(g_audio_ch) == 0) {
-            memcpy(g_audio_buf[g_audio_buf_idx], data, AUDIO_SAMPLES * 2 * sizeof(int16_t));
+            memcpy(g_audio_buf[g_audio_buf_idx], data, 512 * 2 * sizeof(int16_t));
             sceAudioOutput(g_audio_ch, PSP_AUDIO_VOLUME_MAX, g_audio_buf[g_audio_buf_idx]);
             g_audio_buf_idx ^= 1;
         }
@@ -1285,15 +2228,25 @@ static size_t audio_sample_batch_cb(const int16_t *data, size_t frames) {
 }
 
 static void input_poll_cb(void) {
-    sceCtrlReadBufferPositive(&g_pad, 1);
+    // Non-blocking peek avoids stalling until hardware VBlank when a frame slightly exceeds 16.67 ms
+    sceCtrlPeekBufferPositive(&g_pad, 1);
 
     uint32_t btns = g_pad.Buttons;
     int16_t mask = 0;
 
-    if (btns & PSP_CTRL_CROSS)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_B);
-    if (btns & PSP_CTRL_SQUARE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_Y);
-    if (btns & PSP_CTRL_CIRCLE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_A);
-    if (btns & PSP_CTRL_TRIANGLE) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_X);
+    if (g_button_layout == 1) {
+        // Layout 1 (Ergonomic / GBA Thumb-Friendly): Square=B, Cross=A, Triangle=Y, Circle=X
+        if (btns & PSP_CTRL_SQUARE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_B);
+        if (btns & PSP_CTRL_CROSS)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_A);
+        if (btns & PSP_CTRL_TRIANGLE) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_Y);
+        if (btns & PSP_CTRL_CIRCLE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_X);
+    } else {
+        // Layout 0 (Standard): Cross=B, Circle=A, Square=Y, Triangle=X
+        if (btns & PSP_CTRL_CROSS)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_B);
+        if (btns & PSP_CTRL_CIRCLE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_A);
+        if (btns & PSP_CTRL_SQUARE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_Y);
+        if (btns & PSP_CTRL_TRIANGLE) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_X);
+    }
     if (btns & PSP_CTRL_START)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_START);
     if (btns & PSP_CTRL_SELECT)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_SELECT);
     if (btns & PSP_CTRL_LTRIGGER) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_L);
@@ -1322,12 +2275,123 @@ static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, un
 }
 
 // ============================================================================
-// 4. MAIN ENTRY POINT
+// 4. DYNAMIC PRX CORE LOADER (UNIFIED MULTI-SYSTEM MODE)
+// ============================================================================
+#if defined(CORE_UNIFIED)
+static int host_open_fn(const char *pathname, int flags, mode_t mode) {
+    return open(pathname, flags, mode);
+}
+
+static int host_stat_fn(const char *pathname, struct stat *statbuf) {
+    return stat(pathname, statbuf);
+}
+
+static int host_mkdir_fn(const char *pathname, mode_t mode) {
+    return mkdir(pathname, mode);
+}
+
+static const pspra_core_host_t g_core_host = {
+    malloc,
+    calloc,
+    realloc,
+    free,
+    strdup,
+    abort,
+    fopen,
+    fclose,
+    fread,
+    fwrite,
+    fseek,
+    ftell,
+    fseeko,
+    ftello,
+    fflush,
+    host_open_fn,
+    read,
+    write,
+    close,
+    lseek,
+    host_stat_fn,
+    remove,
+    rename,
+    host_mkdir_fn,
+    opendir,
+    readdir,
+    closedir,
+    vprintf,
+    vsnprintf,
+    vsprintf,
+    vsscanf,
+    time,
+    localtime,
+    strftime,
+    mbstowcs,
+    wcstombs,
+    rand,
+    srand,
+    atoi,
+    strtol,
+    strtoul
+};
+
+static int load_core_prx(enum CoreKind kind) {
+    extern char _gp[];
+    const char *prx_path = (kind == CORE_KIND_GBA)
+                               ? "cores/gpsp.prx"
+                               : "cores/snes9x2005.prx";
+
+    pspDebugScreenPrintf("[Core] Loading dynamic PRX: %s...\n", prx_path);
+
+    SceUID modid = sceKernelLoadModule(prx_path, 0, NULL);
+    if (modid < 0 && is_psp_stub_linked((const void *)kuKernelLoadModule)) {
+        modid = kuKernelLoadModule(prx_path, 0, NULL);
+    }
+    if (modid < 0) {
+        pspDebugScreenPrintf("[Fatal] sceKernelLoadModule(%s) failed: 0x%08X\n",
+                             prx_path, (unsigned int)modid);
+        return 0;
+    }
+
+    memset(&g_core_api, 0, sizeof(g_core_api));
+    pspra_core_init_args_t init_args;
+    init_args.host = &g_core_host;
+    init_args.out_api = &g_core_api;
+    init_args.host_gp = (uint32_t)_gp;
+
+    pspra_core_init_args_t *init_ptr = &init_args;
+    int status = 0;
+    int start_res = sceKernelStartModule(modid, sizeof(init_ptr), &init_ptr, &status, NULL);
+    if (start_res < 0 ||
+        g_core_api.magic != PSPRA_CORE_API_MAGIC ||
+        g_core_api.api_version != PSPRA_CORE_API_VERSION) {
+        pspDebugScreenPrintf("[Fatal] sceKernelStartModule(%s) failed: 0x%08X\n",
+                             prx_path, (unsigned int)start_res);
+        sceKernelUnloadModule(modid);
+        return 0;
+    }
+
+    g_core_modid = modid;
+    return 1;
+}
+
+static void unload_core_prx(void) {
+    if (g_core_modid >= 0) {
+        int status = 0;
+        sceKernelStopModule(g_core_modid, 0, NULL, &status, NULL);
+        sceKernelUnloadModule(g_core_modid);
+        g_core_modid = -1;
+    }
+    memset(&g_core_api, 0, sizeof(g_core_api));
+}
+#endif
+
+// ============================================================================
+// 5. MAIN ENTRY POINT
 // ============================================================================
 int main(int argc, char *argv[]) {
     (void)argc; (void)argv;
 
-    // 1. Lock PSP CPU/Bus clock to 333/166 MHz for full-speed 60 FPS SNES emulation
+    // 1. Lock PSP CPU/Bus clock to 333/166 MHz for full-speed 60 FPS emulation
     scePowerSetClockFrequency(333, 333, 166);
 
     setup_callbacks();
@@ -1335,9 +2399,10 @@ int main(int argc, char *argv[]) {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     sceIoMkdir("saves", 0777);
+    sceIoMkdir("system", 0777);
 
     pspDebugScreenPrintf("==================================================\n");
-    pspDebugScreenPrintf("   PSPRA Libretro SNES Frontend (Snes9x 2005)     \n");
+    pspDebugScreenPrintf("   %s\n", active_core_display_name());
     pspDebugScreenPrintf("==================================================\n");
 
     // 2. Load runtime configuration from config.ini
@@ -1345,6 +2410,8 @@ int main(int argc, char *argv[]) {
     const pspra_config_t *cfg = pspra_config_get();
     g_video_scale = cfg->video_scale;
     g_bilinear_filter = cfg->video_filter;
+    g_button_layout = cfg->button_layout;
+    g_active_wifi_profile = cfg->wifi_profile;
     int wifi_connected = 0;
 
     if (!config_valid || !pspra_config_has_valid_credentials()) {
@@ -1388,236 +2455,481 @@ int main(int argc, char *argv[]) {
         wifi_connected = (wifi_status == 1);
     }
 
-    // 3. Interactive ROM file selector (.sfc / .smc)
-    char selected_rom_path[256] = {0};
-    if (!select_rom_file(selected_rom_path, sizeof(selected_rom_path))) {
-        psp_wifi_shutdown();
-        sceKernelExitGame();
-        return 0;
-    }
-
-    pspDebugScreenClear();
-    pspDebugScreenSetXY(0, 0);
-    pspDebugScreenPrintf("==================================================\n");
-    pspDebugScreenPrintf("   PSPRA Libretro SNES Frontend (Snes9x 2005)     \n");
-    pspDebugScreenPrintf("==================================================\n");
-    if (!wifi_connected) {
-        pspDebugScreenPrintf("[Net] Starting game in offline mode.\n");
-    }
-
-    build_sram_path(selected_rom_path, g_sram_path, sizeof(g_sram_path));
-
-    // 4. Read the selected ROM file into memory
-    FILE *rom_fp = fopen(selected_rom_path, "rb");
-    if (!rom_fp) {
-        pspDebugScreenPrintf("[Fatal] Failed to open %s!\n", selected_rom_path);
-        sceKernelDelayThread(4000000);
-        psp_wifi_shutdown();
-        sceKernelExitGame();
-        return 0;
-    }
-
-    fseek(rom_fp, 0, SEEK_END);
-    long rom_file_len = ftell(rom_fp);
-    fseek(rom_fp, 0, SEEK_SET);
-
-    if (rom_file_len <= 0) {
-        fclose(rom_fp);
-        pspDebugScreenPrintf("[Fatal] Invalid ROM file size for %s!\n", selected_rom_path);
-        sceKernelDelayThread(3000000);
-        psp_wifi_shutdown();
-        sceKernelExitGame();
-        return 0;
-    }
-
-    size_t rom_size = (size_t)rom_file_len;
-    uint8_t *rom_buf = (uint8_t *)malloc(rom_size);
-    if (!rom_buf) {
-        fclose(rom_fp);
-        pspDebugScreenPrintf("[Fatal] Failed to allocate %u bytes for ROM!\n", (unsigned int)rom_size);
-        sceKernelDelayThread(3000000);
-        psp_wifi_shutdown();
-        sceKernelExitGame();
-        return 0;
-    }
-
-    if (fread(rom_buf, 1, rom_size, rom_fp) != rom_size) {
-        free(rom_buf);
-        fclose(rom_fp);
-        pspDebugScreenPrintf("[Fatal] Failed to read %s into memory!\n", selected_rom_path);
-        sceKernelDelayThread(3000000);
-        psp_wifi_shutdown();
-        sceKernelExitGame();
-        return 0;
-    }
-    fclose(rom_fp);
-
-    // 5. Compute SNES MD5 hash (stripping 512-byte SMC header if present)
-    char rom_md5[33];
-    pspra_compute_snes_md5(rom_buf, rom_size, rom_md5);
-    pspDebugScreenPrintf("[ROM] Loaded %s, MD5: %s\n", selected_rom_path, rom_md5);
-
-    // 6. Initialize Libretro callbacks and Snes9x 2005 core
-    retro_set_environment(environment_cb);
-    retro_set_video_refresh(video_refresh_cb);
-    retro_set_audio_sample(audio_sample_cb);
-    retro_set_audio_sample_batch(audio_sample_batch_cb);
-    retro_set_input_poll(input_poll_cb);
-    retro_set_input_state(input_state_cb);
-    retro_init();
-
-    struct retro_game_info game_info;
-    memset(&game_info, 0, sizeof(game_info));
-    game_info.path = selected_rom_path;
-    game_info.data = rom_buf;
-    game_info.size = rom_size;
-    game_info.meta = NULL;
-
-    if (!retro_load_game(&game_info)) {
-        free(rom_buf);
-        retro_deinit();
-        pspDebugScreenPrintf("[Fatal] retro_load_game failed for %s!\n", selected_rom_path);
-        sceKernelDelayThread(3000000);
-        psp_wifi_shutdown();
-        sceKernelExitGame();
-        return 0;
-    }
-
-    // Snes9x 2005 copies the ROM into its internal Memory.ROM buffer during retro_load_game
-    free(rom_buf);
-    rom_buf = NULL;
-
-    // 7. Load battery-backed SRAM (.srm) if available
-    load_sram_from_disk(g_sram_path);
-
-    // 8. Fetch SNES 128 KB Work RAM pointer & size from Libretro and initialize PSPRA
-    uint8_t *wram = (uint8_t *)retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
-    size_t wram_size = retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
-    pspDebugScreenPrintf("[Core] SNES WRAM: %p (%u bytes)\n",
-                         (void *)wram, (unsigned int)wram_size);
-
-    if (wifi_connected && wram != NULL && wram_size > 0) {
-        if (pspra_init(wram, (uint32_t)wram_size)) {
-            pspra_login(cfg->username, cfg->password);
-            pspra_load_game(rom_md5);
-        }
-    }
-
-    // 9. Reserve PSP hardware audio channel (non-blocking stereo 512 samples)
-    g_audio_ch = sceAudioChReserve(0, AUDIO_SAMPLES, PSP_AUDIO_FORMAT_STEREO);
-
-    // 10. Re-assert 333/166 MHz clock, initialize PSP GU hardware renderer, and enter 60 FPS loop
-    scePowerSetClockFrequency(333, 333, 166);
-    g_in_gameplay = 1;
-    psp_home_ctrl_init();
-    pspDebugScreenSetOffset(PSP_VRAM_STRIDE * PSP_SCREEN_HEIGHT * 2);
-    memset(PSP_VRAM_BASE, 0, PSP_VRAM_STRIDE * PSP_SCREEN_HEIGHT * 2 * sizeof(uint16_t));
-    memset(PSP_TEX_VRAM_ADDR, 0, 512 * 512 * sizeof(uint16_t));
-    sceKernelDcacheWritebackAll();
-
-    g_draw_buffer_rel = (void *)0;
-    sceGuInit();
-    sceGuStart(GU_DIRECT, gu_list);
-    sceGuDrawBuffer(GU_PSM_5650, (void *)0, 512);
-    sceGuDispBuffer(480, 272, (void *)0x44000, 512);
-    sceGuOffset(2048 - (480 / 2), 2048 - (272 / 2));
-    sceGuViewport(2048, 2048, 480, 272);
-    sceGuScissor(0, 0, 480, 272);
-    sceGuEnable(GU_SCISSOR_TEST);
-    sceGuEnable(GU_TEXTURE_2D);
-    sceGuFinish();
-    sceGuSync(0, 0);
-    sceDisplayWaitVblankStart();
-    sceGuDisplay(GU_TRUE);
-
-    uint32_t target_us = sceKernelGetSystemTimeLow();
-    uint32_t prev_raw_btns = read_buttons_with_home();
-    int skip_count = 0;
-    int sram_check_counter = 0;
-
+    // 3. Outer ROM selector & emulation session loop (supports Close Content / Load ROM)
+    int first_session = 1;
     while (g_running) {
-        uint32_t raw_btns = read_buttons_with_home();
-        uint32_t home_pressed = (raw_btns & ~prev_raw_btns) & PSP_CTRL_HOME;
-        prev_raw_btns = raw_btns;
+        if (!first_session) {
+            pspDebugScreenInit();
+            pspDebugScreenSetOffset(0);
+            pspDebugScreenClear();
+            pspDebugScreenSetXY(0, 0);
+        }
+        first_session = 0;
 
-        if (home_pressed) {
-            run_home_menu();
-            prev_raw_btns = read_buttons_with_home();
-            target_us = sceKernelGetSystemTimeLow();
-            skip_count = 0;
-            if (!g_running) {
-                break;
+        char selected_rom_path[256] = {0};
+        enum CoreKind selected_kind = g_active_core;
+        if (!select_rom_file(selected_rom_path, sizeof(selected_rom_path), &selected_kind)) {
+            break;
+        }
+        if (!g_running) {
+            break;
+        }
+
+        // Reset per-game runtime state
+        g_close_content_requested = 0;
+        g_sram_ptr = NULL;
+        g_sram_size = 0;
+        g_sram_checksum = 0;
+        g_sram_path[0] = '\0';
+        g_rom_basename[0] = '\0';
+        g_sram_osd_frames = 0;
+        g_status_toast[0] = '\0';
+        g_status_toast_frames = 0;
+        g_num_mem_descs = 0;
+        g_pixel_format = RETRO_PIXEL_FORMAT_0RGB1555;
+        g_av_enable = 1 | 2;
+        g_clear_frames = 3;
+        g_current_fps = 0;
+        g_fps_frame_count = 0;
+        g_fps_last_us = 0;
+        g_audio_buf_idx = 0;
+#if defined(CORE_GPSP) || defined(CORE_UNIFIED)
+        g_audio_ring_read = 0;
+        g_audio_ring_write = 0;
+        g_audio_resample_phase = 0;
+        g_core_sample_rate = 65536;
+#endif
+
+#if defined(CORE_UNIFIED)
+        g_active_core = selected_kind;
+#endif
+        if (g_active_core == CORE_KIND_GBA) {
+            g_last_tex_w = 240;
+            g_last_tex_h = 160;
+            g_core_aspect_ratio = 3.0f / 2.0f;
+        } else {
+            g_last_tex_w = 256;
+            g_last_tex_h = 224;
+            g_core_aspect_ratio = 4.0f / 3.0f;
+        }
+
+        // Refresh live Wi-Fi connection status in case Wi-Fi reconnected after resume
+        if (g_wifi_initialized) {
+            int ap_state = 0;
+            if (sceNetApctlGetState(&ap_state) == 0 &&
+                ap_state == PSP_NET_APCTL_STATE_GOT_IP) {
+                wifi_connected = 1;
             }
+        }
+
+        pspDebugScreenClear();
+        pspDebugScreenSetXY(0, 0);
+        pspDebugScreenPrintf("==================================================\n");
+        pspDebugScreenPrintf("   %s\n", active_core_display_name());
+        pspDebugScreenPrintf("==================================================\n");
+        if (!wifi_connected) {
+            pspDebugScreenPrintf("[Net] Starting game in offline mode.\n");
+        }
+
+#if defined(CORE_UNIFIED)
+        if (!load_core_prx(g_active_core)) {
+            sceKernelDelayThread(3000000);
+            continue;
+        }
+#endif
+
+        extract_rom_basename(selected_rom_path, g_rom_basename, sizeof(g_rom_basename));
+        build_sram_path(selected_rom_path, g_sram_path, sizeof(g_sram_path));
+
+        // 4. Query core system info and prepare ROM data / MD5 hash
+        struct retro_system_info sys_info;
+        memset(&sys_info, 0, sizeof(sys_info));
+        core_retro_get_system_info(&sys_info);
+
+        char rom_md5[33] = {0};
+        uint8_t *rom_buf = NULL;
+        size_t rom_size = 0;
+
+        if (sys_info.need_fullpath) {
+            // Core loads ROM directly from path (e.g., gpSP); stream-hash from disk to save RAM
+            if (!pspra_compute_file_md5(selected_rom_path, 0, rom_md5)) {
+                pspDebugScreenPrintf("[Error] Failed to hash ROM file %s!\n", selected_rom_path);
+                sceKernelDelayThread(3000000);
+#if defined(CORE_UNIFIED)
+                unload_core_prx();
+#endif
+                continue;
+            }
+        } else {
+            FILE *rom_fp = fopen(selected_rom_path, "rb");
+            if (!rom_fp) {
+                pspDebugScreenPrintf("[Error] Failed to open %s!\n", selected_rom_path);
+                sceKernelDelayThread(3000000);
+#if defined(CORE_UNIFIED)
+                unload_core_prx();
+#endif
+                continue;
+            }
+
+            fseek(rom_fp, 0, SEEK_END);
+            long rom_file_len = ftell(rom_fp);
+            fseek(rom_fp, 0, SEEK_SET);
+
+            if (rom_file_len <= 0) {
+                fclose(rom_fp);
+                pspDebugScreenPrintf("[Error] Invalid ROM file size for %s!\n", selected_rom_path);
+                sceKernelDelayThread(3000000);
+#if defined(CORE_UNIFIED)
+                unload_core_prx();
+#endif
+                continue;
+            }
+
+            rom_size = (size_t)rom_file_len;
+            rom_buf = (uint8_t *)malloc(rom_size);
+            if (!rom_buf) {
+                fclose(rom_fp);
+                pspDebugScreenPrintf("[Error] Failed to allocate %u bytes for ROM!\n", (unsigned int)rom_size);
+                sceKernelDelayThread(3000000);
+#if defined(CORE_UNIFIED)
+                unload_core_prx();
+#endif
+                continue;
+            }
+
+            if (fread(rom_buf, 1, rom_size, rom_fp) != rom_size) {
+                free(rom_buf);
+                fclose(rom_fp);
+                pspDebugScreenPrintf("[Error] Failed to read %s into memory!\n", selected_rom_path);
+                sceKernelDelayThread(3000000);
+#if defined(CORE_UNIFIED)
+                unload_core_prx();
+#endif
+                continue;
+            }
+            fclose(rom_fp);
+
+            // Compute SNES MD5 hash (stripping 512-byte SMC header if present)
+            pspra_compute_snes_md5(rom_buf, rom_size, rom_md5);
+        }
+
+        pspDebugScreenPrintf("[ROM] Loaded %s, MD5: %s\n", selected_rom_path, rom_md5);
+
+        // 5. Initialize Libretro callbacks and core
+        g_num_mem_descs = 0;
+        core_retro_set_environment(environment_cb);
+        core_retro_set_video_refresh(video_refresh_cb);
+        core_retro_set_audio_sample(audio_sample_cb);
+        core_retro_set_audio_sample_batch(audio_sample_batch_cb);
+        core_retro_set_input_poll(input_poll_cb);
+        core_retro_set_input_state(input_state_cb);
+        core_retro_init();
+
+        struct retro_game_info game_info;
+        memset(&game_info, 0, sizeof(game_info));
+        game_info.path = selected_rom_path;
+        game_info.data = rom_buf;
+        game_info.size = rom_size;
+        game_info.meta = NULL;
+
+        if (!core_retro_load_game(&game_info)) {
+            if (rom_buf) {
+                free(rom_buf);
+            }
+            core_deinit();
+#if defined(CORE_UNIFIED)
+            unload_core_prx();
+#endif
+            pspDebugScreenPrintf("[Error] retro_load_game failed for %s!\n", selected_rom_path);
+            sceKernelDelayThread(3000000);
             continue;
         }
 
-        target_us += 16667; // 60.0 FPS (16.667 ms per frame)
-
-        if (g_sram_osd_frames > 0) {
-            g_sram_osd_frames--;
+        if (rom_buf) {
+            // Snes9x 2005 copies the ROM into its internal Memory.ROM buffer during retro_load_game
+            free(rom_buf);
+            rom_buf = NULL;
         }
 
-        retro_run();
-        pspra_update_frame();
+        // Query core A/V geometry and sample rate
+        struct retro_system_av_info av_info;
+        memset(&av_info, 0, sizeof(av_info));
+        core_retro_get_system_av_info(&av_info);
+        if (av_info.geometry.base_width > 0 && av_info.geometry.base_height > 0) {
+            g_last_tex_w = av_info.geometry.base_width;
+            g_last_tex_h = av_info.geometry.base_height;
+        }
+        if (av_info.geometry.aspect_ratio > 0.0f) {
+            g_core_aspect_ratio = av_info.geometry.aspect_ratio;
+        }
+#if defined(CORE_GPSP) || defined(CORE_UNIFIED)
+        if (av_info.timing.sample_rate > 1000.0) {
+            g_core_sample_rate = (uint32_t)(av_info.timing.sample_rate + 0.5);
+        }
+#endif
 
-        // Periodic SRAM dirty check every 300 frames (5 seconds at 60 FPS)
-        sram_check_counter++;
-        if (sram_check_counter >= 300) {
-            sram_check_counter = 0;
-            if (g_sram_ptr != NULL && g_sram_size > 0) {
-                uint32_t cur_sum = compute_sram_checksum(g_sram_ptr, g_sram_size);
-                if (cur_sum != g_sram_checksum) {
-                    if (save_sram_to_disk(g_sram_path)) {
-                        g_sram_osd_frames = 90;
+        // 7. Load battery-backed SRAM (.srm) if available
+        load_sram_from_disk(g_sram_path);
+
+        // 8. Register core memory map (multi-bank for GBA IWRAM+EWRAM, or single WRAM for SNES)
+        int ra_mem_ready = 0;
+        pspra_memory_region_t ra_regions[8];
+        size_t ra_num_regions = 0;
+
+        if (g_num_mem_descs > 0) {
+            const struct retro_memory_descriptor *iwram_desc = NULL;
+            const struct retro_memory_descriptor *ewram_desc = NULL;
+
+            for (unsigned i = 0; i < g_num_mem_descs; i++) {
+                if (g_mem_descs[i].ptr == NULL || g_mem_descs[i].len == 0) {
+                    continue;
+                }
+                if (g_mem_descs[i].start == 0x03000000u) {
+                    iwram_desc = &g_mem_descs[i];
+                } else if (g_mem_descs[i].start == 0x02000000u) {
+                    ewram_desc = &g_mem_descs[i];
+                }
+            }
+
+            if (iwram_desc != NULL && ewram_desc != NULL) {
+                // GBA rcheevos virtual layout: 0x000000..0x007FFF = IWRAM, 0x008000..0x047FFF = EWRAM
+                ra_regions[ra_num_regions].virtual_start = 0x000000u;
+                ra_regions[ra_num_regions].size = (uint32_t)iwram_desc->len;
+                ra_regions[ra_num_regions].data = (const uint8_t *)iwram_desc->ptr + iwram_desc->offset;
+                ra_num_regions++;
+
+                ra_regions[ra_num_regions].virtual_start = 0x008000u;
+                ra_regions[ra_num_regions].size = (uint32_t)ewram_desc->len;
+                ra_regions[ra_num_regions].data = (const uint8_t *)ewram_desc->ptr + ewram_desc->offset;
+                ra_num_regions++;
+
+                uint8_t *save_ram = (uint8_t *)core_retro_get_memory_data(RETRO_MEMORY_SAVE_RAM);
+                size_t save_ram_size = core_retro_get_memory_size(RETRO_MEMORY_SAVE_RAM);
+                if (save_ram != NULL && save_ram_size > 0) {
+                    uint32_t mapped_save_size = (save_ram_size > 0x10000u) ? 0x10000u : (uint32_t)save_ram_size;
+                    ra_regions[ra_num_regions].virtual_start = 0x048000u;
+                    ra_regions[ra_num_regions].size = mapped_save_size;
+                    ra_regions[ra_num_regions].data = save_ram;
+                    ra_num_regions++;
+                }
+            } else {
+                uint32_t vaddr = 0;
+                for (unsigned i = 0; i < g_num_mem_descs && ra_num_regions < 8; i++) {
+                    if (g_mem_descs[i].ptr == NULL || g_mem_descs[i].len == 0) {
+                        continue;
+                    }
+                    ra_regions[ra_num_regions].virtual_start = vaddr;
+                    ra_regions[ra_num_regions].size = (uint32_t)g_mem_descs[i].len;
+                    ra_regions[ra_num_regions].data = (const uint8_t *)g_mem_descs[i].ptr + g_mem_descs[i].offset;
+                    vaddr += (uint32_t)g_mem_descs[i].len;
+                    ra_num_regions++;
+                }
+            }
+
+            for (size_t i = 0; i < ra_num_regions; i++) {
+                pspDebugScreenPrintf("[Core] RA Bank %u: 0x%06X..0x%06X -> %p (%u bytes)\n",
+                                     (unsigned int)i,
+                                     (unsigned int)ra_regions[i].virtual_start,
+                                     (unsigned int)(ra_regions[i].virtual_start + ra_regions[i].size - 1),
+                                     (const void *)ra_regions[i].data,
+                                     (unsigned int)ra_regions[i].size);
+            }
+            ra_mem_ready = (ra_num_regions > 0);
+        } else {
+            uint8_t *wram = (uint8_t *)core_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+            size_t wram_size = core_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+            pspDebugScreenPrintf("[Core] %s WRAM: %p (%u bytes)\n",
+                                 active_core_short_name(), (void *)wram, (unsigned int)wram_size);
+            if (wram != NULL && wram_size > 0) {
+                ra_regions[0].virtual_start = 0;
+                ra_regions[0].size = (uint32_t)wram_size;
+                ra_regions[0].data = wram;
+                ra_num_regions = 1;
+                ra_mem_ready = 1;
+            }
+        }
+
+        if (wifi_connected && ra_mem_ready) {
+            if (pspra_init_regions(ra_regions, ra_num_regions)) {
+                pspra_login(cfg->username, cfg->password);
+                pspra_load_game(rom_md5);
+            }
+        }
+
+        // 9. Reserve PSP hardware audio channel
+        g_audio_ch = sceAudioChReserve(0, active_audio_samples(), PSP_AUDIO_FORMAT_STEREO);
+
+        // 10. Re-assert 333/166 MHz clock, initialize PSP GU hardware renderer, and enter 60 FPS loop
+        scePowerSetClockFrequency(333, 333, 166);
+        g_in_gameplay = 1;
+        pspra_set_logging_enabled(0);
+        psp_home_ctrl_init();
+        pspDebugScreenSetOffset(PSP_DEBUG_OFFSCREEN_VRAM_OFFSET);
+        memset(PSP_VRAM_BASE, 0, PSP_VRAM_STRIDE * PSP_SCREEN_HEIGHT * 3 * sizeof(uint16_t));
+        memset(PSP_TEX_VRAM_ADDR, 0, 512 * 512 * sizeof(uint16_t));
+        sceKernelDcacheWritebackAll();
+
+        g_fb_idx = 0;
+        g_draw_buffer_rel = (void *)g_fb_offsets[0];
+        g_frame_pending_swap = 0;
+        sceGuInit();
+        sceGuStart(GU_DIRECT, gu_list);
+        sceGuDrawBuffer(GU_PSM_5650, (void *)g_fb_offsets[0], 512);
+        sceGuDispBuffer(480, 272, (void *)g_fb_offsets[1], 512);
+        sceGuOffset(2048 - (480 / 2), 2048 - (272 / 2));
+        sceGuViewport(2048, 2048, 480, 272);
+        sceGuScissor(0, 0, 480, 272);
+        sceGuEnable(GU_SCISSOR_TEST);
+        sceGuEnable(GU_TEXTURE_2D);
+        sceGuFinish();
+        sceGuSync(0, 0);
+        sceDisplayWaitVblankStart();
+        sceGuDisplay(GU_TRUE);
+        sceDisplaySetFrameBuf((void *)((uintptr_t)PSP_VRAM_BASE + g_fb_offsets[1]),
+                              PSP_VRAM_STRIDE, PSP_DISPLAY_PIXEL_FORMAT_565,
+                              PSP_DISPLAY_SETBUF_NEXTFRAME);
+
+        uint32_t target_us = sceKernelGetSystemTimeLow();
+        uint32_t prev_raw_btns = read_buttons_with_home();
+        int skip_count = 0;
+        int sram_check_counter = 0;
+
+        while (g_running && !g_close_content_requested) {
+            // Handle PSP Standby / Sleep: flush SRAM safely and pause emulation until resume
+            if (g_system_suspending) {
+                if (g_sram_ptr != NULL && g_sram_size > 0) {
+                    save_sram_to_disk(g_sram_path);
+                }
+                while (g_running && g_system_suspending) {
+                    sceKernelDelayThread(50 * 1000);
+                }
+                target_us = sceKernelGetSystemTimeLow();
+                skip_count = 0;
+                g_fps_frame_count = 0;
+                g_fps_last_us = target_us;
+                continue;
+            }
+
+            // Handle post-resume hardware settle and silent background Wi-Fi reconnection
+            if (g_system_resumed) {
+                target_us = sceKernelGetSystemTimeLow();
+                skip_count = 0;
+                g_fps_frame_count = 0;
+                g_fps_last_us = target_us;
+            }
+            handle_system_resume_and_wifi();
+
+            uint32_t raw_btns = read_buttons_with_home();
+            uint32_t home_pressed = (raw_btns & ~prev_raw_btns) & PSP_CTRL_HOME;
+            prev_raw_btns = raw_btns;
+
+            if (home_pressed) {
+                run_home_menu();
+                g_frame_pending_swap = 0;
+                prev_raw_btns = read_buttons_with_home();
+                sceDisplayWaitVblankStart();
+                target_us = sceKernelGetSystemTimeLow();
+                skip_count = 0;
+                if (!g_running || g_close_content_requested) {
+                    break;
+                }
+                continue;
+            }
+
+            target_us += 16683; // PSP LCD VBlank period (~59.94 Hz)
+
+            if (g_status_toast_frames > 0) {
+                g_status_toast_frames--;
+            }
+            if (g_sram_osd_frames > 0) {
+                g_sram_osd_frames--;
+            }
+
+            core_retro_run();
+            pspra_update_frame();
+
+            // Periodic SRAM dirty check every 300 frames (5 seconds at 60 FPS)
+            sram_check_counter++;
+            if (sram_check_counter >= 300) {
+                sram_check_counter = 0;
+                if (g_sram_ptr != NULL && g_sram_size > 0) {
+                    uint32_t cur_sum = compute_sram_checksum(g_sram_ptr, g_sram_size);
+                    if (cur_sum != g_sram_checksum) {
+                        if (save_sram_to_disk(g_sram_path)) {
+                            g_sram_osd_frames = 90;
+                        }
                     }
                 }
             }
-        }
 
-        uint32_t now_us = sceKernelGetSystemTimeLow();
-        int32_t ahead_us = (int32_t)(target_us - now_us);
+            uint32_t now_us = sceKernelGetSystemTimeLow();
+            int32_t ahead_us = (int32_t)(target_us - now_us);
 
-        if (ahead_us > 0) {
-            g_av_enable = 1 | 2;
-            skip_count = 0;
-            if (ahead_us > 1500) {
-                sceKernelDelayThread((SceUInt)(ahead_us - 500));
-            }
-        } else {
-            int32_t behind_us = -ahead_us;
-            if (behind_us > 3500 && skip_count < 2) {
-                // Skip PPU rendering for 1 frame so CPU/APU/RA stay locked at 60 Hz
-                g_av_enable = 2;
-                skip_count++;
-            } else {
+            if (ahead_us > 200) {
                 g_av_enable = 1 | 2;
                 skip_count = 0;
+                if (g_frame_pending_swap) {
+                    present_frame_vsync(1);
+                    g_frame_pending_swap = 0;
+                } else {
+                    sceDisplayWaitVblankStart();
+                }
+                // Phase-lock frame pacing to hardware VBlank so swaps never drift mid-scanline
+                target_us = sceKernelGetSystemTimeLow();
+            } else {
+                if (g_frame_pending_swap) {
+                    // Triple-buffered NEXTFRAME flip: still 100% tear-free without stalling to 30 FPS
+                    present_frame_vsync(0);
+                    g_frame_pending_swap = 0;
+                }
+                int32_t behind_us = -ahead_us;
+                if (behind_us > 2000 && skip_count < 2) {
+                    // Skip PPU rendering for 1 frame so CPU/APU/RA stay locked at 60 Hz
+                    g_av_enable = 2;
+                    skip_count++;
+                } else {
+                    g_av_enable = 1 | 2;
+                    skip_count = 0;
+                }
+                if (behind_us > 50000) {
+                    target_us = now_us;
+                }
             }
-            if (behind_us > 50000) {
-                target_us = now_us;
+
+            // Exit combo: L + R + START + SELECT
+            if ((g_pad.Buttons & EXIT_COMBO_MASK) == EXIT_COMBO_MASK) {
+                save_sram_to_disk(g_sram_path);
+                g_running = 0;
             }
         }
 
-        // Exit combo: L + R + START + SELECT
-        if ((g_pad.Buttons & EXIT_COMBO_MASK) == EXIT_COMBO_MASK) {
-            save_sram_to_disk(g_sram_path);
-            g_running = 0;
+        // 11. Per-session teardown: flush SRAM, unload RA game, stop GU/audio, unload core/PRX
+        g_in_gameplay = 0;
+        psp_home_ctrl_shutdown();
+        save_sram_to_disk(g_sram_path);
+        g_sram_ptr = NULL;
+        g_sram_size = 0;
+
+        pspra_unload_game();
+        pspra_set_logging_enabled(1);
+
+        sceGuSync(0, 0);
+        sceGuDisplay(GU_FALSE);
+        sceGuTerm();
+
+        if (g_audio_ch >= 0) {
+            sceAudioChRelease(g_audio_ch);
+            g_audio_ch = -1;
         }
+
+        core_unload_game();
+        core_deinit();
+#if defined(CORE_UNIFIED)
+        unload_core_prx();
+#endif
     }
 
-    // 11. Clean shutdown & final SRAM save
-    g_in_gameplay = 0;
-    psp_home_ctrl_shutdown();
-    save_sram_to_disk(g_sram_path);
-    sceGuTerm();
-
-    if (g_audio_ch >= 0) {
-        sceAudioChRelease(g_audio_ch);
-        g_audio_ch = -1;
-    }
-
-    retro_unload_game();
-    retro_deinit();
+    // 12. Final application shutdown
     pspra_destroy();
     psp_wifi_shutdown();
 

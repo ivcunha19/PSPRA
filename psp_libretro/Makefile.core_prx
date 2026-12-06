@@ -1,0 +1,193 @@
+CORE_PLUGIN ?= snes9x2005
+
+ifeq ($(CORE_PLUGIN),snes9x2005)
+OUT_DIR = build/unified/cores
+TARGET  = $(OUT_DIR)/snes9x2005
+OBJ_DIR = $(OUT_DIR)/obj_snes
+
+SNES9X_DIR = ../external/snes9x2005
+SNES9X_CORE_DIR = $(SNES9X_DIR)/source
+
+C_SRCS = \
+    core_prx_shim.c \
+    $(SNES9X_CORE_DIR)/c4.c \
+    $(SNES9X_CORE_DIR)/c4emu.c \
+    $(SNES9X_CORE_DIR)/cheats2.c \
+    $(SNES9X_CORE_DIR)/cheats.c \
+    $(SNES9X_CORE_DIR)/clip.c \
+    $(SNES9X_CORE_DIR)/cpu.c \
+    $(SNES9X_CORE_DIR)/cpuexec.c \
+    $(SNES9X_CORE_DIR)/cpuops.c \
+    $(SNES9X_CORE_DIR)/data.c \
+    $(SNES9X_CORE_DIR)/dma.c \
+    $(SNES9X_CORE_DIR)/dsp1.c \
+    $(SNES9X_CORE_DIR)/fxemu.c \
+    $(SNES9X_CORE_DIR)/fxinst.c \
+    $(SNES9X_CORE_DIR)/gfx.c \
+    $(SNES9X_CORE_DIR)/getset.c \
+    $(SNES9X_CORE_DIR)/globals.c \
+    $(SNES9X_CORE_DIR)/memmap.c \
+    $(SNES9X_CORE_DIR)/obc1.c \
+    $(SNES9X_CORE_DIR)/ppu.c \
+    $(SNES9X_CORE_DIR)/sa1.c \
+    $(SNES9X_CORE_DIR)/sa1cpu.c \
+    $(SNES9X_CORE_DIR)/sdd1.c \
+    $(SNES9X_CORE_DIR)/sdd1emu.c \
+    $(SNES9X_CORE_DIR)/seta010.c \
+    $(SNES9X_CORE_DIR)/seta011.c \
+    $(SNES9X_CORE_DIR)/seta018.c \
+    $(SNES9X_CORE_DIR)/seta.c \
+    $(SNES9X_CORE_DIR)/spc7110.c \
+    $(SNES9X_CORE_DIR)/spc7110dec.c \
+    $(SNES9X_CORE_DIR)/srtc.c \
+    $(SNES9X_CORE_DIR)/tile.c \
+    $(SNES9X_CORE_DIR)/apu.c \
+    $(SNES9X_CORE_DIR)/soundux.c \
+    $(SNES9X_CORE_DIR)/spc700.c \
+    $(SNES9X_DIR)/libretro.c
+CC_SRCS =
+S_SRCS  =
+
+CORE_INCDIR = $(SNES9X_CORE_DIR) \
+              $(SNES9X_DIR) \
+              $(SNES9X_DIR)/libretro-common/include
+
+CORE_CFLAGS = -DCORE_SNES9X2005 \
+              -UPSP \
+              -DPSP_BGR555 \
+              -DLOAD_FROM_MEMORY \
+              -DLAGFIX \
+              -DUSE_OLD_COLOUR_OPS
+
+CORE_ASFLAGS =
+CORE_LIBS =
+
+else ifeq ($(CORE_PLUGIN),gpsp)
+OUT_DIR = build/unified/cores
+TARGET  = $(OUT_DIR)/gpsp
+OBJ_DIR = $(OUT_DIR)/obj_gpsp
+
+GPSP_DIR = ../external/gpsp
+GPSP_COMM_DIR = $(GPSP_DIR)/libretro/libretro-common
+
+C_SRCS = \
+    core_prx_shim.c \
+    $(GPSP_DIR)/main.c \
+    $(GPSP_DIR)/gba_memory.c \
+    $(GPSP_DIR)/savestate.c \
+    $(GPSP_DIR)/input.c \
+    $(GPSP_DIR)/sound.c \
+    $(GPSP_DIR)/cheats.c \
+    $(GPSP_DIR)/memmap.c \
+    $(GPSP_DIR)/serial.c \
+    $(GPSP_DIR)/gbp.c \
+    $(GPSP_DIR)/rfu.c \
+    $(GPSP_DIR)/serial_proto.c \
+    $(GPSP_DIR)/libretro/libretro.c \
+    $(GPSP_DIR)/gba_cc_lut.c \
+    $(GPSP_DIR)/cpu_threaded.c \
+    $(GPSP_COMM_DIR)/compat/compat_posix_string.c \
+    $(GPSP_COMM_DIR)/compat/compat_strl.c \
+    $(GPSP_COMM_DIR)/compat/fopen_utf8.c \
+    $(GPSP_COMM_DIR)/encodings/encoding_utf.c \
+    $(GPSP_COMM_DIR)/file/file_path.c \
+    $(GPSP_COMM_DIR)/file/file_path_io.c \
+    $(GPSP_COMM_DIR)/streams/file_stream.c \
+    $(GPSP_COMM_DIR)/string/stdstring.c \
+    $(GPSP_COMM_DIR)/time/rtime.c \
+    $(GPSP_COMM_DIR)/vfs/vfs_implementation.c
+
+CC_SRCS = \
+    $(GPSP_DIR)/video.cc \
+    $(GPSP_DIR)/cpu.cc
+
+S_SRCS = \
+    $(GPSP_DIR)/bios_data.S \
+    $(GPSP_DIR)/mips/mips_stub.S
+
+CORE_INCDIR = $(GPSP_DIR)/libretro \
+              $(GPSP_COMM_DIR)/include \
+              $(GPSP_DIR)
+
+CORE_CFLAGS = -DCORE_GPSP \
+              -DPSP \
+              -DHAVE_DYNAREC \
+              -DMIPS_ARCH \
+              -DMIPS_HAS_R2_INSTS \
+              -DSMALL_TRANSLATION_CACHE \
+              -DROM_BUFFER_SIZE=32 \
+              -DUSE_XBGR1555_FORMAT \
+              -DHAVE_STRINGS_H \
+              -DHAVE_STDINT_H \
+              -DHAVE_INTTYPES_H \
+              -D__LIBRETRO__ \
+              -DINLINE=inline \
+              -mfp32 -mgp32 -mlong32 -mabi=eabi \
+              -falign-functions=32 -falign-loops -falign-labels -falign-jumps
+
+CORE_ASFLAGS = -Wa,-I$(GPSP_DIR)
+CORE_LIBS = -lm
+
+else
+$(error Unsupported CORE_PLUGIN '$(CORE_PLUGIN)')
+endif
+
+$(shell mkdir -p $(OUT_DIR) $(OBJ_DIR))
+
+PSPSDK = $(shell psp-config --pspsdk-path)
+
+OBJS = $(patsubst %.c,$(OBJ_DIR)/%.o,$(subst ../,,$(C_SRCS))) \
+       $(patsubst %.cc,$(OBJ_DIR)/%.o,$(subst ../,,$(CC_SRCS))) \
+       $(patsubst %.S,$(OBJ_DIR)/%.o,$(subst ../,,$(S_SRCS))) \
+       $(PSPSDK)/lib/prxexports.o
+
+INCDIR = . $(CORE_INCDIR)
+
+CFLAGS = -O3 -G0 -march=allegrex -fomit-frame-pointer -ffast-math -funroll-loops -finline-functions -fno-builtin -ffunction-sections \
+         -DNDEBUG \
+         -Wall -Wextra \
+         -Wno-unused-parameter \
+         -Wno-unused-variable \
+         -Wno-unused-function \
+         -Wno-sign-compare \
+         -Wno-implicit-fallthrough \
+         -Wno-incompatible-pointer-types \
+         -Wno-format \
+         -Wno-strict-aliasing \
+         -Wno-char-subscripts \
+         -Wno-array-bounds \
+         -fno-strict-overflow \
+         $(CORE_CFLAGS)
+
+CXXFLAGS = -fno-exceptions -fno-rtti
+ASFLAGS = $(CORE_ASFLAGS)
+
+WRAP_SYMS = malloc calloc realloc free strdup abort \
+            fopen fclose fread fwrite fseek ftell fseeko ftello fflush \
+            open read write close lseek stat remove rename mkdir \
+            opendir readdir closedir \
+            printf vsnprintf snprintf sprintf sscanf \
+            time localtime strftime mbstowcs wcstombs \
+            rand srand atoi strtol strtoul
+WRAP_LDFLAGS = $(foreach s,$(WRAP_SYMS),-Wl,--wrap=$(s))
+
+LDFLAGS = -Wl,--gc-sections $(WRAP_LDFLAGS)
+LIBS = $(CORE_LIBS)
+
+include $(PSPSDK)/lib/build_prx.mak
+
+$(OBJ_DIR)/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.o: ../%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.o: ../%.cc
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OBJ_DIR)/%.o: ../%.S
+	@mkdir -p $(dir $@)
+	$(CC) $(ASFLAGS) -c $< -o $@

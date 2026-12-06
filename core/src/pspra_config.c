@@ -20,7 +20,8 @@ static pspra_config_t g_config = {
     .wifi_profile  = 1,
     .hardcore_mode = 0,
     .video_scale   = 1,
-    .video_filter  = 1
+    .video_filter  = 1,
+    .button_layout = 0
 };
 
 static char* trim_whitespace(char* str) {
@@ -95,7 +96,9 @@ int pspra_config_create_template(const char* path) {
     fprintf(fp, "wifi_profile = 1\n\n");
     fprintf(fp, "[video]\n");
     fprintf(fp, "video_scale = 1\n");
-    fprintf(fp, "video_filter = 1\n");
+    fprintf(fp, "video_filter = 1\n\n");
+    fprintf(fp, "[controls]\n");
+    fprintf(fp, "button_layout = 0\n");
     fclose(fp);
 
     PSPRA_LOG("[Config] Created template config.ini. Please edit it with your RetroAchievements credentials.\n");
@@ -113,6 +116,7 @@ int pspra_config_load(const char* custom_path) {
     g_config.hardcore_mode = 0;
     g_config.video_scale   = 1;
     g_config.video_filter  = 1;
+    g_config.button_layout = 0;
 
     static const char* const fallback_paths[] = {
         "config.ini",
@@ -200,6 +204,8 @@ int pspra_config_load(const char* custom_path) {
             }
         } else if (strcmp(key, "video_filter") == 0) {
             g_config.video_filter = (atoi(val) != 0) ? 1 : 0;
+        } else if (strcmp(key, "button_layout") == 0) {
+            g_config.button_layout = (atoi(val) != 0) ? 1 : 0;
         }
     }
 
