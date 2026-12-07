@@ -44,7 +44,7 @@ enum CoreKind {
 };
 
 #if defined(CORE_UNIFIED)
-PSP_MODULE_INFO("PSPRA - SNES & GBA", 0, 1, 0);
+PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
 #define CORE_HEAP_KB           (-1)
 #define CORE_HEAP_THRESHOLD_KB (10 * 1024)
 #define CORE_WIFI_BANNER       "SNES & GBA"
@@ -54,7 +54,7 @@ PSP_MODULE_INFO("PSPRA - SNES & GBA", 0, 1, 0);
 #define CORE_DEFAULT_AR        (4.0f / 3.0f)
 #define MAX_AUDIO_SAMPLES      704
 #elif defined(CORE_GPSP)
-PSP_MODULE_INFO("PSPRA - GBA", 0, 1, 0);
+PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
 #define CORE_HEAP_KB           (-1)
 #define CORE_HEAP_THRESHOLD_KB (4 * 1024)
 #define CORE_WIFI_BANNER       "GBA"
@@ -64,7 +64,7 @@ PSP_MODULE_INFO("PSPRA - GBA", 0, 1, 0);
 #define CORE_DEFAULT_AR        (3.0f / 2.0f)
 #define MAX_AUDIO_SAMPLES      704
 #else
-PSP_MODULE_INFO("PSPRA - SNES", 0, 1, 0);
+PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
 #define CORE_HEAP_KB           (20 * 1024)
 #define CORE_HEAP_THRESHOLD_KB (4 * 1024)
 #define CORE_WIFI_BANNER       "SNES"
@@ -85,8 +85,8 @@ PSP_HEAP_THRESHOLD_SIZE_KB(CORE_HEAP_THRESHOLD_KB);
 #define PSP_VRAM_STRIDE   512
 #define PSP_VRAM_BASE     ((uint16_t *)0x44000000)
 
-#define SYSTEM_DIR_PATH   "./system"
-#define SAVE_DIR_PATH     "./saves"
+#define SYSTEM_DIR_PATH   "system"
+#define SAVE_DIR_PATH     "saves"
 #define PSP_AUDIO_RATE    44100
 #define MAX_MEM_DESCS     16
 
@@ -222,18 +222,18 @@ static const char *active_core_short_name(void) {
 
 static const char *active_core_display_name(void) {
 #if defined(CORE_UNIFIED)
-    return "PSPRA Libretro Frontend (SNES & GBA)";
+    return "ZenithPSP Libretro Frontend (SNES & GBA)";
 #else
     return (g_active_core == CORE_KIND_GBA)
-               ? "PSPRA Libretro GBA Frontend (gpSP)"
-               : "PSPRA Libretro SNES Frontend (Snes9x 2005)";
+               ? "ZenithPSP Libretro GBA Frontend (gpSP)"
+               : "ZenithPSP Libretro SNES Frontend (Snes9x 2005)";
 #endif
 }
 
 static const char *active_core_menu_title(void) {
     return (g_active_core == CORE_KIND_GBA)
-               ? "PSPRA GBA - HOME MENU"
-               : "PSPRA SNES - HOME MENU";
+               ? "ZenithPSP GBA - HOME MENU"
+               : "ZenithPSP SNES - HOME MENU";
 }
 
 static const char *active_core_aspect_label(void) {
@@ -982,7 +982,7 @@ static int select_rom_file(char *out_path, size_t max_len,
         pspDebugScreenClear();
         pspDebugScreenSetXY(0, 0);
         pspDebugScreenPrintf("==================================================================\n");
-        pspDebugScreenPrintf("  PSPRA %s  |  Games Library\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("  ZenithPSP %s  |  Games Library\n", CORE_WIFI_BANNER);
         pspDebugScreenPrintf("==================================================================\n");
         if (pspra_config_has_valid_credentials()) {
             if (pending_unlocks > 0) {
@@ -1288,7 +1288,7 @@ static int psp_wifi_select_and_connect(void) {
         pspDebugScreenClear();
         pspDebugScreenSetXY(0, 0);
         pspDebugScreenPrintf("==================================================================\n");
-        pspDebugScreenPrintf("  PSPRA %s  |  Select Wi-Fi Network\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("  ZenithPSP %s  |  Select Wi-Fi Network\n", CORE_WIFI_BANNER);
         pspDebugScreenPrintf("==================================================================\n");
         pspDebugScreenPrintf("  Pick a saved PSP Wi-Fi profile to connect online.\n");
         pspDebugScreenPrintf("  (Make sure the PSP physical WLAN switch is ON.)\n");
@@ -1409,7 +1409,7 @@ static int psp_network_settings_menu(int *wifi_connected) {
         pspDebugScreenClear();
         pspDebugScreenSetXY(0, 0);
         pspDebugScreenPrintf("==================================================================\n");
-        pspDebugScreenPrintf("  PSPRA %s  |  Network & Proxy Settings\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("  ZenithPSP %s  |  Network & Proxy Settings\n", CORE_WIFI_BANNER);
         pspDebugScreenPrintf("==================================================================\n");
         if (is_online) {
             pspDebugScreenPrintf("  Wi-Fi Status:  Connected (Profile #%d)\n", g_active_wifi_profile);
@@ -1939,7 +1939,7 @@ static void video_refresh_cb(const void *data, unsigned width, unsigned height, 
     g_frame_pending_swap = 1;
 }
 
-#define HOME_MENU_ITEMS        11
+#define HOME_MENU_ITEMS        12
 #define MAX_ACHIEVEMENT_LIST   256
 #define ACH_VISIBLE_ROWS       7
 
@@ -2265,35 +2265,36 @@ static void draw_home_menu(uint16_t *vram, int selected) {
     snprintf(items[6], sizeof(items[6]), "Video Filter: < %s >", filter_label);
     snprintf(items[7], sizeof(items[7]), "FPS Counter:  < %s >", fps_label);
     snprintf(items[8], sizeof(items[8]), "Controls / Remap Buttons");
-    snprintf(items[9], sizeof(items[9]), "Close Content / Load ROM");
-    snprintf(items[10], sizeof(items[10]), "Exit to XMB");
+    snprintf(items[9], sizeof(items[9]), "Save Settings");
+    snprintf(items[10], sizeof(items[10]), "Close Content / Load ROM");
+    snprintf(items[11], sizeof(items[11]), "Exit to XMB");
 
     for (int i = 0; i < HOME_MENU_ITEMS; i++) {
-        int row_y = box_y + 25 + i * 16;
+        int row_y = box_y + 24 + i * 15;
         uint16_t row_color = (i == 3 && is_hardcore) ? text_locked : text_normal;
         if (i == selected) {
-            vram_fill_rect(vram, box_x + 8, row_y - 2, box_w - 16, 13, sel_bg);
-            vram_draw_rect_border(vram, box_x + 8, row_y - 2, box_w - 16, 13, border_color);
-            vram_draw_text(vram, box_x + 14, row_y + 1, ">", title_color);
-            vram_draw_text(vram, box_x + 28, row_y + 1, items[i],
+            vram_fill_rect(vram, box_x + 8, row_y - 2, box_w - 16, 12, sel_bg);
+            vram_draw_rect_border(vram, box_x + 8, row_y - 2, box_w - 16, 12, border_color);
+            vram_draw_text(vram, box_x + 14, row_y, ">", title_color);
+            vram_draw_text(vram, box_x + 28, row_y, items[i],
                            (i == 3 && is_hardcore) ? text_warn : title_color);
         } else {
-            vram_draw_text(vram, box_x + 28, row_y + 1, items[i], row_color);
+            vram_draw_text(vram, box_x + 28, row_y, items[i], row_color);
         }
     }
 
-    vram_fill_rect(vram, box_x + 12, box_y + 201, box_w - 24, 1, div_color);
+    vram_fill_rect(vram, box_x + 12, box_y + 202, box_w - 24, 1, div_color);
     if (g_menu_status_msg[0] != '\0') {
         uint16_t status_color = g_menu_status_is_error ? text_warn : text_ok;
         int sx = box_x + (box_w - (int)strlen(g_menu_status_msg) * 8) / 2;
         if (sx < box_x + 8) sx = box_x + 8;
-        vram_draw_text(vram, sx, box_y + 207, g_menu_status_msg, status_color);
+        vram_draw_text(vram, sx, box_y + 208, g_menu_status_msg, status_color);
     }
 
     const char *hint1 = "[UP/DN] Select  [L/R] Change  [X/O] Confirm";
     const char *hint2 = "[HOME / TRIANGLE] Resume Game";
-    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint1) * 8) / 2, box_y + 223, hint1, text_hint);
-    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint2) * 8) / 2, box_y + 237, hint2, text_hint);
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint1) * 8) / 2, box_y + 222, hint1, text_hint);
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint2) * 8) / 2, box_y + 236, hint2, text_hint);
 }
 
 static uint32_t read_menu_buttons(void) {
@@ -2608,9 +2609,18 @@ static void run_home_menu(void) {
                 prev_btns = run_controls_remap_screen();
                 continue;
             } else if (selected == 9) {
+                pspra_config_set_video(g_video_scale, g_bilinear_filter, g_show_fps);
+                pspra_config_set_button_layout(g_button_layout);
+                if (pspra_config_save()) {
+                    video_dirty = 0;
+                    set_status_toast("Settings saved to config.ini", 0);
+                } else {
+                    set_status_toast("Failed to save config.ini", 1);
+                }
+            } else if (selected == 10) {
                 g_close_content_requested = 1;
                 menu_open = 0;
-            } else if (selected == 10) {
+            } else if (selected == 11) {
                 save_sram_to_disk(g_sram_path);
                 g_running = 0;
                 menu_open = 0;
@@ -2885,7 +2895,9 @@ int main(int argc, char *argv[]) {
     pspDebugScreenInit();
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
+    sceIoMkdir("roms", 0777);
     sceIoMkdir("saves", 0777);
+    sceIoMkdir("cores", 0777);
     sceIoMkdir("system", 0777);
     sceIoMkdir("ra_cache", 0777);
 

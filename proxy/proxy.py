@@ -7,7 +7,7 @@ HOST = "0.0.0.0"
 PORT = 9002
 
 HEADERS = {
-    "User-Agent": "PSPRA/0.1.0 (PSP Homebrew; Softcore) rcheevos/12.0",
+    "User-Agent": "ZenithPSP/0.9.0-beta (PlayStation Portable; rcheevos)",
     "Content-Type": "application/x-www-form-urlencoded"
 }
 

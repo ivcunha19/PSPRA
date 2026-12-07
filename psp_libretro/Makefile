@@ -1,4 +1,5 @@
 CORE ?= snes9x2005
+VERSION ?= v0.9.0-beta
 
 PSPRA_SRCS = main_libretro_psp.c \
              ../core/src/pspra_config.c \
@@ -16,7 +17,7 @@ RCHEEVOS_SRCS = $(wildcard ../external/rcheevos/src/rhash/md5.c) \
 ifeq ($(CORE),snes9x2005)
 BUILD_DIR = build/snes
 TARGET = $(BUILD_DIR)/pspra_snes_libretro
-PSP_EBOOT_TITLE = PSPRA v1.0 - SNES
+PSP_EBOOT_TITLE = ZenithPSP
 
 SNES9X_DIR = ../external/snes9x2005
 SNES9X_CORE_DIR = $(SNES9X_DIR)/source
@@ -77,7 +78,7 @@ CORE_LIBS =
 else ifeq ($(CORE),gpsp)
 BUILD_DIR = build/gba
 TARGET = $(BUILD_DIR)/pspra_gba_libretro
-PSP_EBOOT_TITLE = PSPRA v1.0 - GBA
+PSP_EBOOT_TITLE = ZenithPSP
 
 GPSP_DIR = ../external/gpsp
 GPSP_COMM_DIR = $(GPSP_DIR)/libretro/libretro-common
@@ -142,7 +143,7 @@ CORE_LIBS = -lm
 else ifeq ($(CORE),unified)
 BUILD_DIR = build/unified
 TARGET = $(BUILD_DIR)/pspra_unified_libretro
-PSP_EBOOT_TITLE = PSPRA v1.0 - SNES & GBA
+PSP_EBOOT_TITLE = ZenithPSP
 
 CORE_C_SRCS =
 CORE_CC_SRCS =
@@ -231,9 +232,27 @@ $(BUILD_DIR)/cores/gpsp.prx:
 	$(MAKE) -f Makefile.core_prx CORE_PLUGIN=gpsp
 endif
 
-.PHONY: unified
+.PHONY: unified release
 unified:
 	$(MAKE) CORE=unified
+
+RELEASE_STAGING = release_staging
+RELEASE_APP_DIR = $(RELEASE_STAGING)/PSP/GAME/ZenithPSP
+RELEASE_ZIP = ../ZenithPSP-$(VERSION)-Unified.zip
+
+release:
+	$(MAKE) CORE=unified clean && $(MAKE) CORE=unified
+	rm -rf $(RELEASE_STAGING) $(RELEASE_ZIP)
+	mkdir -p $(RELEASE_APP_DIR)/cores $(RELEASE_APP_DIR)/roms $(RELEASE_APP_DIR)/saves $(RELEASE_APP_DIR)/system
+	cp build/unified/EBOOT.PBP $(RELEASE_APP_DIR)/EBOOT.PBP
+	cp build/unified/cores/snes9x2005.prx $(RELEASE_APP_DIR)/cores/snes9x2005.prx
+	cp build/unified/cores/gpsp.prx $(RELEASE_APP_DIR)/cores/gpsp.prx
+	cp config.ini.example $(RELEASE_APP_DIR)/config.ini.example
+	printf "Place your SNES (.sfc, .smc) and GBA (.gba) ROM files in this folder.\n" > $(RELEASE_APP_DIR)/roms/PUT_ROMS_HERE.txt
+	printf "Battery saves (.srm) and save states (.state0 - .state9) are stored in this folder.\n" > $(RELEASE_APP_DIR)/saves/SAVES_STORED_HERE.txt
+	printf "Optional: place gba_bios.bin here if you prefer the original GBA BIOS over gpSP's built-in open-source BIOS.\n" > $(RELEASE_APP_DIR)/system/OPTIONAL_GBA_BIOS_HERE.txt
+	cd $(RELEASE_STAGING) && zip -r ../$(RELEASE_ZIP) PSP
+	rm -rf $(RELEASE_STAGING)
 
 $(BEARSSL_LIB):
 	$(MAKE) -C ../external/bearssl -f Makefile.psp

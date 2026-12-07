@@ -1,12 +1,15 @@
 .env
 config.ini
 !config.ini.example
+!psp_libretro/config.ini.example
 credentials.h
 *secret*
 *token*
 ra_cache/
+roms/
 saves/
 system/
+release_staging/
 
 
 *.gba
@@ -18,9 +21,12 @@ system/
 *.cso
 
 EBOOT.PBP
+*.pbp
+*.PBP
 PARAM.SFO
 *.elf
 *.prx
+*.zip
 *.o
 *.a
 *.d

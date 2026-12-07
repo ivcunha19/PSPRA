@@ -139,6 +139,10 @@ void pspra_config_set_wifi_profile(int profile_id) {
     }
 }
 
+void pspra_config_set_button_layout(int button_layout) {
+    g_config.button_layout = button_layout ? 1 : 0;
+}
+
 void pspra_config_set_button_map(int map_idx, int psp_btn) {
     if (map_idx >= 0 && map_idx < PSPRA_MAP_COUNT &&
         psp_btn >= 0 && psp_btn < PSPRA_BTN_COUNT) {
@@ -167,11 +171,11 @@ int pspra_config_save(void) {
         return 0;
     }
 
-    fprintf(fp, "# PSPRA Runtime Configuration\n");
+    fprintf(fp, "# ZenithPSP Runtime Configuration\n");
     fprintf(fp, "[retroachievements]\n");
     fprintf(fp, "username = %s\n", g_config.username);
     fprintf(fp, "password = %s\n", g_config.password);
-    fprintf(fp, "hardcore_mode = 0\n\n");
+    fprintf(fp, "hardcore_mode = %d\n\n", g_config.hardcore_mode ? 1 : 0);
     fprintf(fp, "[network]\n");
     fprintf(fp, "# use_proxy = 0 uses Direct HTTPS (TLS 1.2); use_proxy = 1 uses HTTP proxy.py\n");
     fprintf(fp, "use_proxy = %d\n", g_config.use_proxy ? 1 : 0);
@@ -183,6 +187,7 @@ int pspra_config_save(void) {
     fprintf(fp, "video_filter = %d\n", g_config.video_filter);
     fprintf(fp, "show_fps = %d\n\n", g_config.show_fps);
     fprintf(fp, "[controls]\n");
+    fprintf(fp, "button_layout = %d\n", g_config.button_layout ? 1 : 0);
     fprintf(fp, "btn_b = %s\n", psp_btn_to_key_str(g_config.button_map[PSPRA_MAP_B]));
     fprintf(fp, "btn_a = %s\n", psp_btn_to_key_str(g_config.button_map[PSPRA_MAP_A]));
     fprintf(fp, "btn_y = %s\n", psp_btn_to_key_str(g_config.button_map[PSPRA_MAP_Y]));
@@ -204,7 +209,7 @@ int pspra_config_create_template(const char* path) {
         return 0;
     }
 
-    fprintf(fp, "# PSPRA Runtime Configuration\n");
+    fprintf(fp, "# ZenithPSP Runtime Configuration\n");
     fprintf(fp, "[retroachievements]\n");
     fprintf(fp, "username = YOUR_USERNAME\n");
     fprintf(fp, "password = YOUR_PASSWORD\n");
@@ -242,10 +247,7 @@ int pspra_config_load(const char* custom_path) {
     pspra_config_reset_button_map();
 
     static const char* const fallback_paths[] = {
-        "config.ini",
-        "ms0:/PSP/GAME/PSPRA/config.ini",
-        "ms0:/seplugins/pspra/config.ini",
-        "ef0:/seplugins/pspra/config.ini"
+        "config.ini"
     };
 
     FILE* fp = NULL;

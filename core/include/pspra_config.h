@@ -52,11 +52,8 @@ typedef struct {
 const pspra_config_t* pspra_config_get(void);
 
 /**
- * Loads configuration from custom_path (if non-NULL) or standard fallback paths:
- *   1. "config.ini"
- *   2. "ms0:/PSP/GAME/PSPRA/config.ini"
- *   3. "ms0:/seplugins/pspra/config.ini"
- *   4. "ef0:/seplugins/pspra/config.ini"
+ * Loads configuration from custom_path (if non-NULL) or "config.ini" relative
+ * to the EBOOT.PBP working directory.
  *
  * Returns 1 if a configuration file was loaded with valid credentials,
  * or 0 if no file was found or credentials are missing/placeholders.
@@ -93,6 +90,11 @@ void pspra_config_set_video(int video_scale, int video_filter, int show_fps);
  * Updates the default PSP Wi-Fi profile index (1..20).
  */
 void pspra_config_set_wifi_profile(int profile_id);
+
+/**
+ * Updates the legacy button layout preference (0 = Standard, 1 = Ergonomic/GBA).
+ */
+void pspra_config_set_button_layout(int button_layout);
 
 /**
  * Updates a single button mapping entry (PSPRA_MAP_* -> PSPRA_BTN_*).
