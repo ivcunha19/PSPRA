@@ -10,6 +10,7 @@
 #include <pspimpose.h>
 #include <pspnet.h>
 #include <pspnet_inet.h>
+#include <pspnet_resolver.h>
 #include <pspnet_apctl.h>
 #include <kubridge.h>
 #include <systemctrl.h>
@@ -30,6 +31,7 @@
 #include <libretro.h>
 
 #include "pspra_config.h"
+#include "pspra_net.h"
 #include "pspra_client.h"
 #include "psp_home_ctrl_bin.h"
 #if defined(CORE_UNIFIED)
@@ -948,7 +950,11 @@ static void scan_rom_directory_append(const char *dir_path, int add_dir_prefix,
 }
 
 // Returns 1 if a ROM was selected (path written to out_path), 0 if user chose to exit
-static int select_rom_file(char *out_path, size_t max_len, enum CoreKind *out_kind) {
+static int g_active_wifi_profile = 1;
+static int psp_network_settings_menu(int *wifi_connected);
+
+static int select_rom_file(char *out_path, size_t max_len,
+                           enum CoreKind *out_kind, int *wifi_connected) {
     sceIoMkdir("roms", 0777);
 
     int count = 0;
@@ -965,82 +971,104 @@ static int select_rom_file(char *out_path, size_t max_len, enum CoreKind *out_ki
     SceCtrlData pad, old_pad;
     sceCtrlReadBufferPositive(&old_pad, 1);
 
-    if (count == 0) {
-        pspDebugScreenClear();
-        pspDebugScreenSetXY(0, 0);
-        pspDebugScreenPrintf("=== PSPRA Libretro - Select %s ROM ===\n\n", CORE_WIFI_BANNER);
-        pspDebugScreenPrintf("[Error] No %s ROM files found in ./ or ./roms/! Press START to exit.\n",
-                             CORE_ROM_EXT_DESC);
-
-        while (g_running) {
-            sceCtrlReadBufferPositive(&pad, 1);
-            unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
-            old_pad = pad;
-            if (pressed & PSP_CTRL_START) {
-                break;
-            }
-            sceDisplayWaitVblankStart();
-        }
-        return 0;
-    }
-
     int selected = 0;
-    const int max_visible = 22;
+    const int max_visible = 17;
 
     while (g_running) {
+        const pspra_config_t *cfg = pspra_config_get();
+        int is_online = (wifi_connected && *wifi_connected) ? 1 : 0;
+        int pending_unlocks = pspra_net_get_pending_unlock_count();
+
         pspDebugScreenClear();
         pspDebugScreenSetXY(0, 0);
-        pspDebugScreenPrintf("=== PSPRA Libretro - Select %s ROM ===\n", CORE_WIFI_BANNER);
-        pspDebugScreenPrintf("Directory: %s (%d ROM%s found)\n\n",
-                             scanned_location, count, (count == 1) ? "" : "s");
-
-        int start_idx = 0;
-        if (count > max_visible) {
-            start_idx = selected - (max_visible / 2);
-            if (start_idx < 0) {
-                start_idx = 0;
+        pspDebugScreenPrintf("==================================================================\n");
+        pspDebugScreenPrintf("  PSPRA %s  |  Games Library\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("==================================================================\n");
+        if (pspra_config_has_valid_credentials()) {
+            if (pending_unlocks > 0) {
+                pspDebugScreenPrintf("  Account: %s [SOFTCORE] | Pending Sync: %d\n",
+                                     cfg->username, pending_unlocks);
+            } else {
+                pspDebugScreenPrintf("  Account: %s [SOFTCORE]\n", cfg->username);
             }
-            if (start_idx + max_visible > count) {
-                start_idx = count - max_visible;
-            }
+        } else {
+            pspDebugScreenPrintf("  Account: Not configured (edit config.ini for RetroAchievements)\n");
         }
-        int end_idx = start_idx + max_visible;
-        if (end_idx > count) {
-            end_idx = count;
+        if (is_online) {
+            pspDebugScreenPrintf("  Wi-Fi:   Connected (Profile #%d)\n", g_active_wifi_profile);
+        } else {
+            pspDebugScreenPrintf("  Wi-Fi:   Offline (cached games earn Softcore achievements)\n");
         }
+        if (pspra_config_is_proxy_active()) {
+            pspDebugScreenPrintf("  Method:  HTTP Proxy (%s:%d)\n", cfg->proxy_ip, cfg->proxy_port);
+        } else {
+            pspDebugScreenPrintf("  Method:  Direct HTTPS (TLS 1.2 - No PC required)\n");
+        }
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
 
-        for (int i = start_idx; i < end_idx; i++) {
+        if (count == 0) {
+            pspDebugScreenPrintf("  No %s ROM files found in ./ or ./roms/\n\n", CORE_ROM_EXT_DESC);
+            pspDebugScreenPrintf("  Copy your ROM files to the 'roms' folder and restart.\n");
+        } else {
+            pspDebugScreenPrintf("  Games in %s (%d found):\n", scanned_location, count);
+
+            int start_idx = 0;
+            if (count > max_visible) {
+                start_idx = selected - (max_visible / 2);
+                if (start_idx < 0) {
+                    start_idx = 0;
+                }
+                if (start_idx + max_visible > count) {
+                    start_idx = count - max_visible;
+                }
+            }
+            int end_idx = start_idx + max_visible;
+            if (end_idx > count) {
+                end_idx = count;
+            }
+
+            for (int i = start_idx; i < end_idx; i++) {
 #if defined(CORE_UNIFIED)
-            const char *tag = (g_rom_kinds[i] == CORE_KIND_GBA) ? "[GBA] " : "[SNES]";
-            pspDebugScreenPrintf("%s %s %s\n", (i == selected) ? ">" : " ", tag, g_rom_list[i]);
+                const char *tag = (g_rom_kinds[i] == CORE_KIND_GBA) ? "[GBA] " : "[SNES]";
+                pspDebugScreenPrintf("  %s %s %s\n", (i == selected) ? ">" : " ", tag, g_rom_list[i]);
 #else
-            pspDebugScreenPrintf("%s %s\n", (i == selected) ? ">" : " ", g_rom_list[i]);
+                pspDebugScreenPrintf("  %s %s\n", (i == selected) ? ">" : " ", g_rom_list[i]);
 #endif
+            }
         }
 
-        pspDebugScreenSetXY(0, 28);
-        pspDebugScreenPrintf("[UP/DOWN] Navigate | [CROSS (X)] Launch Game | [START] Exit to XMB\n");
+        pspDebugScreenSetXY(0, 27);
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  [UP/DOWN]  Select Game          [X]     Launch Selected Game\n");
+        pspDebugScreenPrintf("  [TRIANGLE] Network & Proxy      [START] Exit to XMB\n");
 
         while (g_running) {
             sceCtrlReadBufferPositive(&pad, 1);
             unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
             old_pad = pad;
 
-            if (pressed & PSP_CTRL_UP) {
+            if (count > 0 && (pressed & PSP_CTRL_UP)) {
                 selected = (selected - 1 + count) % count;
                 break;
             }
-            if (pressed & PSP_CTRL_DOWN) {
+            if (count > 0 && (pressed & PSP_CTRL_DOWN)) {
                 selected = (selected + 1) % count;
                 break;
             }
-            if (pressed & PSP_CTRL_CROSS) {
+            if (count > 0 && (pressed & PSP_CTRL_CROSS)) {
                 strncpy(out_path, g_rom_paths[selected], max_len - 1);
                 out_path[max_len - 1] = '\0';
                 if (out_kind) {
                     *out_kind = g_rom_kinds[selected];
                 }
                 return 1;
+            }
+            if (pressed & PSP_CTRL_TRIANGLE) {
+                if (psp_network_settings_menu(wifi_connected) < 0) {
+                    return 0;
+                }
+                sceCtrlReadBufferPositive(&old_pad, 1);
+                break;
             }
             if (pressed & PSP_CTRL_START) {
                 return 0;
@@ -1065,7 +1093,6 @@ typedef struct {
 
 static int g_apctl_handler_id = -1;
 static int g_wifi_initialized = 0;
-static int g_active_wifi_profile = 1;
 
 enum WifiResumeState {
     WIFI_RESUME_IDLE = 0,
@@ -1086,6 +1113,10 @@ static void apctl_event_handler(int oldState, int newState, int event, int error
 
 static int psp_wifi_init(void) {
     int err;
+
+    if (g_wifi_initialized) {
+        return 1;
+    }
 
     pspDebugScreenPrintf("[Net] Loading PSP network modules...\n");
     err = sceUtilityLoadModule(PSP_MODULE_NET_COMMON);
@@ -1109,6 +1140,12 @@ static int psp_wifi_init(void) {
     err = sceNetInetInit();
     if (err < 0) {
         pspDebugScreenPrintf("[Net] sceNetInetInit failed: 0x%08X\n", (unsigned int)err);
+        return 0;
+    }
+
+    err = sceNetResolverInit();
+    if (err < 0) {
+        pspDebugScreenPrintf("[Net] sceNetResolverInit failed: 0x%08X\n", (unsigned int)err);
         return 0;
     }
 
@@ -1249,28 +1286,29 @@ static int psp_wifi_select_and_connect(void) {
 
     while (g_running) {
         pspDebugScreenClear();
-        pspDebugScreenPrintf("==================================================\n");
-        pspDebugScreenPrintf("   PSPRA %s - Select Wi-Fi Network\n", CORE_WIFI_BANNER);
-        pspDebugScreenPrintf("==================================================\n");
-        pspDebugScreenPrintf("[Info] User: %s | Proxy: %s:%d | Default Profile: #%d\n\n",
-                             cfg->username, cfg->proxy_ip, cfg->proxy_port, cfg->wifi_profile);
-        pspDebugScreenPrintf("Controls:\n");
-        pspDebugScreenPrintf("  [UP/DOWN]  Select Profile\n");
-        pspDebugScreenPrintf("  [X / O]    Connect to selected network\n");
-        pspDebugScreenPrintf("  [SQUARE]   Auto-scan & connect to active network\n");
-        pspDebugScreenPrintf("  [TRIANGLE] Start game offline\n");
-        pspDebugScreenPrintf("  [START]    Exit to XMB\n\n");
-        pspDebugScreenPrintf("Saved Wi-Fi Profiles (%d found):\n", count);
+        pspDebugScreenSetXY(0, 0);
+        pspDebugScreenPrintf("==================================================================\n");
+        pspDebugScreenPrintf("  PSPRA %s  |  Select Wi-Fi Network\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("==================================================================\n");
+        pspDebugScreenPrintf("  Pick a saved PSP Wi-Fi profile to connect online.\n");
+        pspDebugScreenPrintf("  (Make sure the PSP physical WLAN switch is ON.)\n");
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  Saved Wi-Fi Profiles (%d found):\n\n", count);
 
         for (int i = 0; i < count; i++) {
             if (i == selected) {
-                pspDebugScreenPrintf(" -> [#%d] %s (SSID: %s)\n",
+                pspDebugScreenPrintf("  > [#%d] %s (SSID: %s)\n",
                                      profiles[i].id, profiles[i].name, profiles[i].ssid);
             } else {
                 pspDebugScreenPrintf("    [#%d] %s (SSID: %s)\n",
                                      profiles[i].id, profiles[i].name, profiles[i].ssid);
             }
         }
+
+        pspDebugScreenSetXY(0, 27);
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  [UP/DOWN] Select Profile   [X] Connect   [SQUARE] Auto-Scan\n");
+        pspDebugScreenPrintf("  [O] Back to Settings       [START] Exit to XMB\n");
 
         int action = 0; // 1 = connect selected, 2 = auto-scan all
         while (g_running) {
@@ -1286,7 +1324,7 @@ static int psp_wifi_select_and_connect(void) {
                 selected = (selected + 1) % count;
                 break;
             }
-            if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) {
+            if (pressed & PSP_CTRL_CROSS) {
                 action = 1;
                 break;
             }
@@ -1294,7 +1332,7 @@ static int psp_wifi_select_and_connect(void) {
                 action = 2;
                 break;
             }
-            if (pressed & PSP_CTRL_TRIANGLE) {
+            if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) {
                 return 0;
             }
             if (pressed & PSP_CTRL_START) {
@@ -1307,15 +1345,15 @@ static int psp_wifi_select_and_connect(void) {
             if (psp_wifi_connect_profile(&profiles[selected])) {
                 return 1;
             }
-            pspDebugScreenPrintf("\nPress [X/O] to pick another network, [TRIANGLE] offline, or [START] to exit.\n");
+            pspDebugScreenPrintf("\nPress [X] to pick another network, [O] to go back, or [START] to exit.\n");
             while (g_running) {
                 sceCtrlReadBufferPositive(&pad, 1);
                 unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
                 old_pad = pad;
-                if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE)) {
+                if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_SQUARE)) {
                     break;
                 }
-                if (pressed & PSP_CTRL_TRIANGLE) {
+                if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) {
                     return 0;
                 }
                 if (pressed & PSP_CTRL_START) {
@@ -1331,15 +1369,15 @@ static int psp_wifi_select_and_connect(void) {
                 }
             }
             pspDebugScreenPrintf("\n[Net] None of the saved profiles connected.\n");
-            pspDebugScreenPrintf("Press [X/O] to return to list, [TRIANGLE] offline, or [START] to exit.\n");
+            pspDebugScreenPrintf("Press [X] to return to list, [O] to go back, or [START] to exit.\n");
             while (g_running) {
                 sceCtrlReadBufferPositive(&pad, 1);
                 unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
                 old_pad = pad;
-                if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE)) {
+                if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_SQUARE)) {
                     break;
                 }
-                if (pressed & PSP_CTRL_TRIANGLE) {
+                if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_TRIANGLE)) {
                     return 0;
                 }
                 if (pressed & PSP_CTRL_START) {
@@ -1347,6 +1385,220 @@ static int psp_wifi_select_and_connect(void) {
                 }
                 sceDisplayWaitVblankStart();
             }
+        }
+    }
+
+    return -1;
+}
+
+// Returns: 0 = return to Games Library, -1 = exit to XMB
+static int psp_network_settings_menu(int *wifi_connected) {
+    SceCtrlData pad, old_pad;
+    sceCtrlReadBufferPositive(&old_pad, 1);
+
+    int selected = 0;
+    const int num_items = 5;
+    char status_notice[96] = "";
+
+    while (g_running) {
+        const pspra_config_t *cfg = pspra_config_get();
+        int is_online = (wifi_connected && *wifi_connected) ? 1 : 0;
+        int proxy_active = pspra_config_is_proxy_active();
+        int pending_unlocks = pspra_net_get_pending_unlock_count();
+
+        pspDebugScreenClear();
+        pspDebugScreenSetXY(0, 0);
+        pspDebugScreenPrintf("==================================================================\n");
+        pspDebugScreenPrintf("  PSPRA %s  |  Network & Proxy Settings\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("==================================================================\n");
+        if (is_online) {
+            pspDebugScreenPrintf("  Wi-Fi Status:  Connected (Profile #%d)\n", g_active_wifi_profile);
+        } else {
+            pspDebugScreenPrintf("  Wi-Fi Status:  Offline\n");
+        }
+        if (proxy_active) {
+            pspDebugScreenPrintf("  Active Method: HTTP Proxy (%s:%d)\n", cfg->proxy_ip, cfg->proxy_port);
+        } else {
+            pspDebugScreenPrintf("  Active Method: Direct HTTPS (TLS 1.2)\n");
+        }
+        if (pspra_config_has_valid_credentials()) {
+            pspDebugScreenPrintf("  RA Account:    %s [SOFTCORE] | Pending Sync: %d\n",
+                                 cfg->username, pending_unlocks);
+        } else {
+            pspDebugScreenPrintf("  RA Account:    Not configured (edit config.ini)\n");
+        }
+        if (status_notice[0] != '\0') {
+            pspDebugScreenPrintf("  >> %s\n", status_notice);
+        }
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  Settings:\n\n");
+
+        pspDebugScreenPrintf("  %s 1. Connect to Wi-Fi Network\n",
+                             (selected == 0) ? ">" : " ");
+        if (proxy_active) {
+            pspDebugScreenPrintf("  %s 2. Switch to Direct HTTPS (Turn Proxy OFF)\n",
+                                 (selected == 1) ? ">" : " ");
+        } else if (cfg->proxy_ip[0] != '\0') {
+            pspDebugScreenPrintf("  %s 2. Switch to HTTP Proxy (Turn Proxy ON - %s:%d)\n",
+                                 (selected == 1) ? ">" : " ", cfg->proxy_ip, cfg->proxy_port);
+        } else {
+            pspDebugScreenPrintf("  %s 2. Switch to HTTP Proxy (No proxy_ip in config.ini)\n",
+                                 (selected == 1) ? ">" : " ");
+        }
+        pspDebugScreenPrintf("  %s 3. Sync Pending Offline Unlocks (%d queued)\n",
+                             (selected == 2) ? ">" : " ", pending_unlocks);
+        pspDebugScreenPrintf("  %s 4. Disconnect Wi-Fi (Play Offline)\n",
+                             (selected == 3) ? ">" : " ");
+        pspDebugScreenPrintf("  %s 5. Back to Games Library\n",
+                             (selected == 4) ? ">" : " ");
+
+        pspDebugScreenSetXY(0, 19);
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  What this option does:\n");
+        if (selected == 0) {
+            pspDebugScreenPrintf("  Choose a saved PSP Wi-Fi profile to connect online, cache\n");
+            pspDebugScreenPrintf("  game achievements, and auto-sync any pending offline unlocks.\n");
+            if (!pspra_config_has_valid_credentials()) {
+                pspDebugScreenPrintf("  Note: Add username & password in config.ini to log in.\n");
+            }
+        } else if (selected == 1) {
+            if (proxy_active) {
+                pspDebugScreenPrintf("  Turns HTTP Proxy OFF and switches to Direct HTTPS (TLS 1.2).\n");
+                pspDebugScreenPrintf("  Connects straight to retroachievements.org with no PC needed.\n");
+                pspDebugScreenPrintf("  (Currently using HTTP Proxy: %s:%d)\n",
+                                     cfg->proxy_ip, cfg->proxy_port);
+            } else if (cfg->proxy_ip[0] != '\0') {
+                pspDebugScreenPrintf("  Turns HTTP Proxy ON and routes traffic via proxy.py on your PC\n");
+                pspDebugScreenPrintf("  (%s:%d). Lighter on PSP CPU, but requires PC running.\n",
+                                     cfg->proxy_ip, cfg->proxy_port);
+                pspDebugScreenPrintf("  (Currently using Direct HTTPS TLS 1.2)\n");
+            } else {
+                pspDebugScreenPrintf("  HTTP Proxy routes traffic via proxy.py on your PC.\n");
+                pspDebugScreenPrintf("  Set proxy_ip in config.ini first to enable this option.\n");
+                pspDebugScreenPrintf("  (Currently using Direct HTTPS TLS 1.2)\n");
+            }
+        } else if (selected == 2) {
+            pspDebugScreenPrintf("  Uploads queued Softcore achievements earned while offline\n");
+            pspDebugScreenPrintf("  to retroachievements.org (requires an active Wi-Fi link).\n");
+            pspDebugScreenPrintf("  Launch each game once online to cache it for offline play.\n");
+        } else if (selected == 3) {
+            pspDebugScreenPrintf("  Turns off Wi-Fi. Previously cached games still earn Softcore\n");
+            pspDebugScreenPrintf("  achievements offline and queue them for your next Wi-Fi sync.\n");
+        } else {
+            pspDebugScreenPrintf("  Returns to the Games Library to choose and launch a game.\n");
+        }
+
+        pspDebugScreenSetXY(0, 27);
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  [UP/DOWN] Navigate   [X] Select / Toggle   [O] Back to Games\n");
+        pspDebugScreenPrintf("  [START]   Exit to XMB\n");
+
+        while (g_running) {
+            sceCtrlReadBufferPositive(&pad, 1);
+            unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
+            old_pad = pad;
+
+            if (pressed & PSP_CTRL_UP) {
+                selected = (selected - 1 + num_items) % num_items;
+                break;
+            }
+            if (pressed & PSP_CTRL_DOWN) {
+                selected = (selected + 1) % num_items;
+                break;
+            }
+            if (pressed & PSP_CTRL_CIRCLE) {
+                return 0;
+            }
+            if (pressed & PSP_CTRL_START) {
+                return -1;
+            }
+            if (pressed & PSP_CTRL_CROSS) {
+                if (selected == 0) {
+                    int wifi_res = psp_wifi_select_and_connect();
+                    if (wifi_res < 0) {
+                        return -1;
+                    }
+                    if (wifi_res == 1) {
+                        if (wifi_connected) {
+                            *wifi_connected = 1;
+                        }
+                        if (g_active_wifi_profile != cfg->wifi_profile) {
+                            pspra_config_set_wifi_profile(g_active_wifi_profile);
+                            pspra_config_save();
+                        }
+                        pspra_net_set_offline_mode(0);
+                        int queued = pspra_net_get_pending_unlock_count();
+                        if (queued > 0) {
+                            pspDebugScreenPrintf("\n[OfflineSync] Syncing %d pending Softcore unlock(s)...\n", queued);
+                            int synced = 0, failed = 0;
+                            pspra_net_sync_pending_unlocks(&synced, &failed);
+                            snprintf(status_notice, sizeof(status_notice),
+                                     "Wi-Fi connected! Synced %d unlock(s) (%d pending).",
+                                     synced, failed);
+                        } else {
+                            snprintf(status_notice, sizeof(status_notice),
+                                     "Wi-Fi connected (Profile #%d)!", g_active_wifi_profile);
+                        }
+                    }
+                    sceCtrlReadBufferPositive(&old_pad, 1);
+                    break;
+                } else if (selected == 1) {
+                    if (proxy_active) {
+                        pspra_config_set_use_proxy(0);
+                        if (pspra_config_save()) {
+                            snprintf(status_notice, sizeof(status_notice),
+                                     "Switched to Direct HTTPS (saved to config.ini)");
+                        } else {
+                            snprintf(status_notice, sizeof(status_notice),
+                                     "Switched to Direct HTTPS (this session)");
+                        }
+                    } else if (cfg->proxy_ip[0] != '\0') {
+                        pspra_config_set_use_proxy(1);
+                        if (pspra_config_save()) {
+                            snprintf(status_notice, sizeof(status_notice),
+                                     "Switched to HTTP Proxy %s:%d (saved)",
+                                     cfg->proxy_ip, cfg->proxy_port);
+                        } else {
+                            snprintf(status_notice, sizeof(status_notice),
+                                     "Switched to HTTP Proxy %s:%d (this session)",
+                                     cfg->proxy_ip, cfg->proxy_port);
+                        }
+                    } else {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Set proxy_ip in config.ini first to enable HTTP Proxy");
+                    }
+                    break;
+                } else if (selected == 2) {
+                    if (pending_unlocks == 0) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "No pending offline unlocks to sync.");
+                    } else if (!is_online) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Connect to Wi-Fi first to sync %d pending unlock(s).",
+                                 pending_unlocks);
+                    } else {
+                        pspra_net_set_offline_mode(0);
+                        int synced = 0, failed = 0;
+                        pspra_net_sync_pending_unlocks(&synced, &failed);
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Synced %d unlock(s) (%d remaining).", synced, failed);
+                    }
+                    break;
+                } else if (selected == 3) {
+                    if (g_wifi_initialized) {
+                        sceNetApctlDisconnect();
+                    }
+                    if (wifi_connected) {
+                        *wifi_connected = 0;
+                    }
+                    snprintf(status_notice, sizeof(status_notice),
+                             "Wi-Fi disconnected. Cached games will earn offline unlocks.");
+                    break;
+                } else {
+                    return 0;
+                }
+            }
+            sceDisplayWaitVblankStart();
         }
     }
 
@@ -1363,6 +1615,7 @@ static void psp_wifi_shutdown(void) {
     }
     sceNetApctlDisconnect();
     sceNetApctlTerm();
+    sceNetResolverTerm();
     sceNetInetTerm();
     sceNetTerm();
     sceUtilityUnloadModule(PSP_MODULE_NET_INET);
@@ -1995,7 +2248,6 @@ static void draw_home_menu(uint16_t *vram, int selected) {
     }
     const char *filter_label = g_bilinear_filter ? "Bilinear" : "Nearest";
     const char *fps_label = g_show_fps ? "On" : "Off";
-    const char *ctrl_label = g_button_layout ? "Square/Cross" : "Cross/Circle";
     const int is_hardcore =
         (pspra_config_get()->hardcore_mode || pspra_is_hardcore_enabled()) ? 1 : 0;
 
@@ -2012,7 +2264,7 @@ static void draw_home_menu(uint16_t *vram, int selected) {
     snprintf(items[5], sizeof(items[5]), "Resolution:   < %s >", scale_label);
     snprintf(items[6], sizeof(items[6]), "Video Filter: < %s >", filter_label);
     snprintf(items[7], sizeof(items[7]), "FPS Counter:  < %s >", fps_label);
-    snprintf(items[8], sizeof(items[8]), "Controls:     [%s]", ctrl_label);
+    snprintf(items[8], sizeof(items[8]), "Controls / Remap Buttons");
     snprintf(items[9], sizeof(items[9]), "Close Content / Load ROM");
     snprintf(items[10], sizeof(items[10]), "Exit to XMB");
 
@@ -2057,24 +2309,259 @@ static uint32_t read_menu_buttons(void) {
     return btns;
 }
 
-static void adjust_home_menu_option(int selected, int delta) {
+static uint32_t psp_btn_id_to_mask(int btn_id) {
+    switch (btn_id) {
+        case PSPRA_BTN_CROSS:    return PSP_CTRL_CROSS;
+        case PSPRA_BTN_CIRCLE:   return PSP_CTRL_CIRCLE;
+        case PSPRA_BTN_SQUARE:   return PSP_CTRL_SQUARE;
+        case PSPRA_BTN_TRIANGLE: return PSP_CTRL_TRIANGLE;
+        case PSPRA_BTN_L:        return PSP_CTRL_LTRIGGER;
+        case PSPRA_BTN_R:        return PSP_CTRL_RTRIGGER;
+        case PSPRA_BTN_START:    return PSP_CTRL_START;
+        case PSPRA_BTN_SELECT:   return PSP_CTRL_SELECT;
+        default:                 return PSP_CTRL_CROSS;
+    }
+}
+
+static const char *psp_btn_id_to_label(int btn_id) {
+    switch (btn_id) {
+        case PSPRA_BTN_CROSS:    return "Cross (X)";
+        case PSPRA_BTN_CIRCLE:   return "Circle (O)";
+        case PSPRA_BTN_SQUARE:   return "Square";
+        case PSPRA_BTN_TRIANGLE: return "Triangle";
+        case PSPRA_BTN_L:        return "L Trigger";
+        case PSPRA_BTN_R:        return "R Trigger";
+        case PSPRA_BTN_START:    return "START";
+        case PSPRA_BTN_SELECT:   return "SELECT";
+        default:                 return "Unknown";
+    }
+}
+
+static int psp_mask_to_btn_id(uint32_t pressed) {
+    if (pressed & PSP_CTRL_CROSS)    return PSPRA_BTN_CROSS;
+    if (pressed & PSP_CTRL_CIRCLE)   return PSPRA_BTN_CIRCLE;
+    if (pressed & PSP_CTRL_SQUARE)   return PSPRA_BTN_SQUARE;
+    if (pressed & PSP_CTRL_TRIANGLE) return PSPRA_BTN_TRIANGLE;
+    if (pressed & PSP_CTRL_LTRIGGER) return PSPRA_BTN_L;
+    if (pressed & PSP_CTRL_RTRIGGER) return PSPRA_BTN_R;
+    if (pressed & PSP_CTRL_START)    return PSPRA_BTN_START;
+    if (pressed & PSP_CTRL_SELECT)   return PSPRA_BTN_SELECT;
+    return -1;
+}
+
+typedef struct {
+    int map_idx;
+    const char *label;
+} RemapEntry;
+
+static int get_active_remap_entries(RemapEntry *out_entries) {
+    int n = 0;
+    out_entries[n++] = (RemapEntry){ PSPRA_MAP_B,      "Button B" };
+    out_entries[n++] = (RemapEntry){ PSPRA_MAP_A,      "Button A" };
+    if (g_active_core != CORE_KIND_GBA) {
+        out_entries[n++] = (RemapEntry){ PSPRA_MAP_Y,  "Button Y" };
+        out_entries[n++] = (RemapEntry){ PSPRA_MAP_X,  "Button X" };
+    }
+    out_entries[n++] = (RemapEntry){ PSPRA_MAP_L,      "L Shoulder" };
+    out_entries[n++] = (RemapEntry){ PSPRA_MAP_R,      "R Shoulder" };
+    out_entries[n++] = (RemapEntry){ PSPRA_MAP_START,  "START" };
+    out_entries[n++] = (RemapEntry){ PSPRA_MAP_SELECT, "SELECT" };
+    return n;
+}
+
+static void draw_controls_remap_screen(uint16_t *vram, const RemapEntry *entries, int num_entries,
+                                       int selected, int waiting_for_key, const char *notice) {
+    const uint16_t panel_bg     = 0x1861; // Dark navy-slate in BGR565 (matches Home Menu)
+    const uint16_t header_bg    = 0x28A3; // Slightly lighter header bar
+    const uint16_t border_color = 0x06BF; // Gold accent
+    const uint16_t div_color    = 0x39E7; // Subtle divider
+    const uint16_t sel_bg       = 0x4186; // Highlighted row background
+    const uint16_t wait_bg      = 0x218A; // Active key-capture highlight
+    const uint16_t title_color  = 0x07FF; // Bright yellow/gold
+    const uint16_t text_normal  = 0xFFFF; // White
+    const uint16_t text_hint    = 0xBDF7; // Light grey
+    const uint16_t text_ok      = 0x07E0; // Green confirmation
+    const uint16_t text_wait    = 0x07FF; // Bright yellow/gold while listening
+
+    const int box_x = 40;
+    const int box_y = 8;
+    const int box_w = 400;
+    const int box_h = 256;
+
+    vram_dim_screen(vram);
+    vram_fill_rect(vram, box_x, box_y, box_w, box_h, panel_bg);
+    vram_fill_rect(vram, box_x, box_y, box_w, 20, header_bg);
+    vram_fill_rect(vram, box_x, box_y + 20, box_w, 1, border_color);
+    vram_draw_rect_border(vram, box_x, box_y, box_w, box_h, border_color);
+
+    const char *title = (g_active_core == CORE_KIND_GBA)
+                            ? "GBA CONTROLS - REMAP BUTTONS"
+                            : "SNES CONTROLS - REMAP BUTTONS";
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(title) * 8) / 2, box_y + 6, title, title_color);
+
+    const pspra_config_t *cfg = pspra_config_get();
+    const int total_rows = num_entries + 2; // + Reset to Defaults + Back
+
+    for (int i = 0; i < total_rows; i++) {
+        int row_y = box_y + 26 + i * 17;
+        char line[56];
+
+        if (i < num_entries) {
+            int map_idx = entries[i].map_idx;
+            if (waiting_for_key && i == selected) {
+                snprintf(line, sizeof(line), "%-14s [Press a PSP button...]", entries[i].label);
+            } else {
+                snprintf(line, sizeof(line), "%-14s [%s]",
+                         entries[i].label, psp_btn_id_to_label(cfg->button_map[map_idx]));
+            }
+        } else if (i == num_entries) {
+            snprintf(line, sizeof(line), "Reset to Defaults");
+        } else {
+            snprintf(line, sizeof(line), "Back to Pause Menu");
+        }
+
+        if (i == selected) {
+            uint16_t bg = (waiting_for_key && i < num_entries) ? wait_bg : sel_bg;
+            uint16_t fg = (waiting_for_key && i < num_entries) ? text_wait : title_color;
+            vram_fill_rect(vram, box_x + 8, row_y - 2, box_w - 16, 13, bg);
+            vram_draw_rect_border(vram, box_x + 8, row_y - 2, box_w - 16, 13, border_color);
+            vram_draw_text(vram, box_x + 14, row_y + 1, ">", fg);
+            vram_draw_text(vram, box_x + 28, row_y + 1, line, fg);
+        } else {
+            vram_draw_text(vram, box_x + 28, row_y + 1, line, text_normal);
+        }
+    }
+
+    vram_fill_rect(vram, box_x + 12, box_y + 201, box_w - 24, 1, div_color);
+    if (notice && notice[0] != '\0') {
+        int nx = box_x + (box_w - (int)strlen(notice) * 8) / 2;
+        if (nx < box_x + 8) nx = box_x + 8;
+        vram_draw_text(vram, nx, box_y + 207, notice, text_ok);
+    }
+
+    const char *hint1 = waiting_for_key
+                            ? "Press: X / O / Square / Triangle / L / R / START / SELECT"
+                            : "[UP/DOWN] Select Button   [X] Remap   [O] Back";
+    const char *hint2 = waiting_for_key
+                            ? "[HOME] Cancel remapping"
+                            : "D-Pad & Analog Stick always control directions";
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint1) * 8) / 2, box_y + 223, hint1, text_hint);
+    vram_draw_text(vram, box_x + (box_w - (int)strlen(hint2) * 8) / 2, box_y + 237, hint2, text_hint);
+}
+
+static uint32_t run_controls_remap_screen(void) {
+    RemapEntry entries[PSPRA_MAP_COUNT];
+    int num_entries = get_active_remap_entries(entries);
+    int total_rows = num_entries + 2;
+    int selected = 0;
+    int waiting_for_key = 0;
+    char notice[64] = "";
+
+    uint32_t prev_btns = read_menu_buttons();
+
+    while (g_running) {
+        if (g_system_suspending) {
+            save_sram_to_disk(g_sram_path);
+            while (g_running && g_system_suspending) {
+                sceKernelDelayThread(50 * 1000);
+            }
+            continue;
+        }
+        handle_system_resume_and_wifi();
+
+        uint32_t btns = read_menu_buttons();
+        uint32_t pressed = btns & ~prev_btns;
+        prev_btns = btns;
+
+        if (waiting_for_key) {
+            if (pressed & PSP_CTRL_HOME) {
+                waiting_for_key = 0;
+                snprintf(notice, sizeof(notice), "Remapping cancelled");
+            } else {
+                int new_btn = psp_mask_to_btn_id(pressed);
+                if (new_btn >= 0) {
+                    int target_map = entries[selected].map_idx;
+                    const pspra_config_t *cfg = pspra_config_get();
+                    int old_btn = cfg->button_map[target_map];
+
+                    /* Swap if another visible core button already uses new_btn */
+                    for (int i = 0; i < num_entries; i++) {
+                        int other_map = entries[i].map_idx;
+                        if (other_map != target_map && cfg->button_map[other_map] == new_btn) {
+                            pspra_config_set_button_map(other_map, old_btn);
+                            break;
+                        }
+                    }
+                    pspra_config_set_button_map(target_map, new_btn);
+                    pspra_config_save();
+
+                    snprintf(notice, sizeof(notice), "%s -> %s (saved)",
+                             entries[selected].label, psp_btn_id_to_label(new_btn));
+                    waiting_for_key = 0;
+                }
+            }
+        } else {
+            if (pressed & PSP_CTRL_UP) {
+                selected = (selected + total_rows - 1) % total_rows;
+            }
+            if (pressed & PSP_CTRL_DOWN) {
+                selected = (selected + 1) % total_rows;
+            }
+            if (pressed & (PSP_CTRL_CIRCLE | PSP_CTRL_HOME)) {
+                break;
+            }
+            if (pressed & PSP_CTRL_CROSS) {
+                if (selected < num_entries) {
+                    waiting_for_key = 1;
+                    notice[0] = '\0';
+                    /* Wait for Cross release so it is not immediately captured */
+                    while (g_running && (read_menu_buttons() & PSP_CTRL_CROSS) != 0) {
+                        gu_render_game_texture(g_last_tex_w, g_last_tex_h, NULL, 0, 1);
+                        uint16_t *vram = (uint16_t *)((uintptr_t)PSP_VRAM_BASE + (uintptr_t)g_draw_buffer_rel);
+                        draw_controls_remap_screen(vram, entries, num_entries, selected, 1, notice);
+                        present_frame_vsync(1);
+                    }
+                    prev_btns = read_menu_buttons();
+                    continue;
+                } else if (selected == num_entries) {
+                    pspra_config_reset_button_map();
+                    pspra_config_save();
+                    snprintf(notice, sizeof(notice), "Controls reset to defaults (saved)");
+                } else {
+                    break;
+                }
+            }
+        }
+
+        gu_render_game_texture(g_last_tex_w, g_last_tex_h, NULL, 0, 1);
+        uint16_t *vram = (uint16_t *)((uintptr_t)PSP_VRAM_BASE + (uintptr_t)g_draw_buffer_rel);
+        draw_controls_remap_screen(vram, entries, num_entries, selected, waiting_for_key, notice);
+        present_frame_vsync(1);
+    }
+
+    return read_menu_buttons();
+}
+
+static void adjust_home_menu_option(int selected, int delta, int *video_dirty) {
     if (selected == 1) {
         g_state_slot = (g_state_slot + 10 + delta) % 10;
     } else if (selected == 5) {
         g_video_scale = (g_video_scale + 3 + delta) % 3;
         g_clear_frames = 3;
+        if (video_dirty) *video_dirty = 1;
     } else if (selected == 6) {
         g_bilinear_filter = !g_bilinear_filter;
+        if (video_dirty) *video_dirty = 1;
     } else if (selected == 7) {
         g_show_fps = !g_show_fps;
-    } else if (selected == 8) {
-        g_button_layout = !g_button_layout;
+        if (video_dirty) *video_dirty = 1;
     }
 }
 
 static void run_home_menu(void) {
     int selected = 0;
     int menu_open = 1;
+    int video_dirty = 0;
     uint32_t prev_btns = read_menu_buttons() | PSP_CTRL_HOME;
     g_menu_status_msg[0] = '\0';
     g_menu_status_is_error = 0;
@@ -2100,10 +2587,10 @@ static void run_home_menu(void) {
             selected = (selected + 1) % HOME_MENU_ITEMS;
         }
         if (pressed & PSP_CTRL_LEFT) {
-            adjust_home_menu_option(selected, -1);
+            adjust_home_menu_option(selected, -1, &video_dirty);
         }
         if (pressed & PSP_CTRL_RIGHT) {
-            adjust_home_menu_option(selected, 1);
+            adjust_home_menu_option(selected, 1, &video_dirty);
         }
         if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) {
             if (selected == 0) {
@@ -2117,6 +2604,9 @@ static void run_home_menu(void) {
             } else if (selected == 4) {
                 prev_btns = run_achievements_screen();
                 continue;
+            } else if (selected == 8) {
+                prev_btns = run_controls_remap_screen();
+                continue;
             } else if (selected == 9) {
                 g_close_content_requested = 1;
                 menu_open = 0;
@@ -2125,7 +2615,7 @@ static void run_home_menu(void) {
                 g_running = 0;
                 menu_open = 0;
             } else {
-                adjust_home_menu_option(selected, 1);
+                adjust_home_menu_option(selected, 1, &video_dirty);
             }
         }
         if (pressed & (PSP_CTRL_HOME | PSP_CTRL_TRIANGLE)) {
@@ -2138,6 +2628,11 @@ static void run_home_menu(void) {
         draw_home_menu(vram, selected);
 
         present_frame_vsync(1);
+    }
+
+    if (video_dirty) {
+        pspra_config_set_video(g_video_scale, g_bilinear_filter, g_show_fps);
+        pspra_config_save();
     }
 
     // Wait for menu action buttons to be released so they don't leak into gameplay
@@ -2232,25 +2727,17 @@ static void input_poll_cb(void) {
     sceCtrlPeekBufferPositive(&g_pad, 1);
 
     uint32_t btns = g_pad.Buttons;
+    const pspra_config_t *cfg = pspra_config_get();
     int16_t mask = 0;
 
-    if (g_button_layout == 1) {
-        // Layout 1 (Ergonomic / GBA Thumb-Friendly): Square=B, Cross=A, Triangle=Y, Circle=X
-        if (btns & PSP_CTRL_SQUARE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_B);
-        if (btns & PSP_CTRL_CROSS)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_A);
-        if (btns & PSP_CTRL_TRIANGLE) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_Y);
-        if (btns & PSP_CTRL_CIRCLE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_X);
-    } else {
-        // Layout 0 (Standard): Cross=B, Circle=A, Square=Y, Triangle=X
-        if (btns & PSP_CTRL_CROSS)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_B);
-        if (btns & PSP_CTRL_CIRCLE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_A);
-        if (btns & PSP_CTRL_SQUARE)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_Y);
-        if (btns & PSP_CTRL_TRIANGLE) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_X);
-    }
-    if (btns & PSP_CTRL_START)    mask |= (1 << RETRO_DEVICE_ID_JOYPAD_START);
-    if (btns & PSP_CTRL_SELECT)   mask |= (1 << RETRO_DEVICE_ID_JOYPAD_SELECT);
-    if (btns & PSP_CTRL_LTRIGGER) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_L);
-    if (btns & PSP_CTRL_RTRIGGER) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_R);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_B]))      mask |= (1 << RETRO_DEVICE_ID_JOYPAD_B);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_A]))      mask |= (1 << RETRO_DEVICE_ID_JOYPAD_A);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_Y]))      mask |= (1 << RETRO_DEVICE_ID_JOYPAD_Y);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_X]))      mask |= (1 << RETRO_DEVICE_ID_JOYPAD_X);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_L]))      mask |= (1 << RETRO_DEVICE_ID_JOYPAD_L);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_R]))      mask |= (1 << RETRO_DEVICE_ID_JOYPAD_R);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_START]))  mask |= (1 << RETRO_DEVICE_ID_JOYPAD_START);
+    if (btns & psp_btn_id_to_mask(cfg->button_map[PSPRA_MAP_SELECT])) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_SELECT);
 
     if ((btns & PSP_CTRL_UP)    || g_pad.Ly < 64)  mask |= (1 << RETRO_DEVICE_ID_JOYPAD_UP);
     if ((btns & PSP_CTRL_DOWN)  || g_pad.Ly > 192) mask |= (1 << RETRO_DEVICE_ID_JOYPAD_DOWN);
@@ -2400,62 +2887,32 @@ int main(int argc, char *argv[]) {
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
     sceIoMkdir("saves", 0777);
     sceIoMkdir("system", 0777);
+    sceIoMkdir("ra_cache", 0777);
 
     pspDebugScreenPrintf("==================================================\n");
     pspDebugScreenPrintf("   %s\n", active_core_display_name());
     pspDebugScreenPrintf("==================================================\n");
 
-    // 2. Load runtime configuration from config.ini
+    // 2. Load runtime configuration from config.ini (create template if missing)
     int config_valid = pspra_config_load(NULL);
     const pspra_config_t *cfg = pspra_config_get();
     g_video_scale = cfg->video_scale;
     g_bilinear_filter = cfg->video_filter;
+    g_show_fps = cfg->show_fps;
     g_button_layout = cfg->button_layout;
     g_active_wifi_profile = cfg->wifi_profile;
     int wifi_connected = 0;
 
-    if (!config_valid || !pspra_config_has_valid_credentials()) {
+    if (!config_valid) {
         FILE *check_fp = fopen("config.ini", "r");
         if (check_fp) {
             fclose(check_fp);
         } else {
             pspra_config_create_template("config.ini");
         }
-        pspDebugScreenPrintf("\n[Config] RetroAchievements credentials are not configured.\n");
-        pspDebugScreenPrintf("[Config] Please edit 'config.ini' on your Memory Stick with your\n");
-        pspDebugScreenPrintf("[Config] RetroAchievements username, password, and proxy IP.\n");
-        pspDebugScreenPrintf("\nPress [CROSS (X)] to continue in Offline Mode, or [START] to exit.\n");
-
-        SceCtrlData pad, old_pad;
-        sceCtrlReadBufferPositive(&old_pad, 1);
-        while (g_running) {
-            sceCtrlReadBufferPositive(&pad, 1);
-            unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
-            old_pad = pad;
-            if (pressed & (PSP_CTRL_CROSS | PSP_CTRL_CIRCLE)) {
-                break;
-            }
-            if (pressed & PSP_CTRL_START) {
-                sceKernelExitGame();
-                return 0;
-            }
-            sceDisplayWaitVblankStart();
-        }
-    } else {
-        pspDebugScreenPrintf("[Info] CPU Clock: 333 MHz | User: %s | Proxy: %s:%d\n",
-                             cfg->username, cfg->proxy_ip, cfg->proxy_port);
-
-        // Interactive Wi-Fi network selection menu (with cfg->wifi_profile pre-selected)
-        int wifi_status = psp_wifi_select_and_connect();
-        if (wifi_status < 0) {
-            psp_wifi_shutdown();
-            sceKernelExitGame();
-            return 0;
-        }
-        wifi_connected = (wifi_status == 1);
     }
 
-    // 3. Outer ROM selector & emulation session loop (supports Close Content / Load ROM)
+    // 3. Outer Games Library & emulation session loop (supports Close Content / Network Settings)
     int first_session = 1;
     while (g_running) {
         if (!first_session) {
@@ -2468,7 +2925,8 @@ int main(int argc, char *argv[]) {
 
         char selected_rom_path[256] = {0};
         enum CoreKind selected_kind = g_active_core;
-        if (!select_rom_file(selected_rom_path, sizeof(selected_rom_path), &selected_kind)) {
+        if (!select_rom_file(selected_rom_path, sizeof(selected_rom_path),
+                             &selected_kind, &wifi_connected)) {
             break;
         }
         if (!g_running) {
@@ -2513,12 +2971,11 @@ int main(int argc, char *argv[]) {
             g_core_aspect_ratio = 4.0f / 3.0f;
         }
 
-        // Refresh live Wi-Fi connection status in case Wi-Fi reconnected after resume
+        // Refresh live Wi-Fi connection status (handles WLAN switch off or resume reconnect)
         if (g_wifi_initialized) {
             int ap_state = 0;
-            if (sceNetApctlGetState(&ap_state) == 0 &&
-                ap_state == PSP_NET_APCTL_STATE_GOT_IP) {
-                wifi_connected = 1;
+            if (sceNetApctlGetState(&ap_state) == 0) {
+                wifi_connected = (ap_state == PSP_NET_APCTL_STATE_GOT_IP) ? 1 : 0;
             }
         }
 
@@ -2749,11 +3206,22 @@ int main(int argc, char *argv[]) {
             }
         }
 
-        if (wifi_connected && ra_mem_ready) {
+        if (wifi_connected && pspra_config_has_valid_credentials() && ra_mem_ready) {
+            pspra_net_set_offline_mode(0);
             if (pspra_init_regions(ra_regions, ra_num_regions)) {
                 pspra_login(cfg->username, cfg->password);
                 pspra_load_game(rom_md5);
             }
+        } else if (!wifi_connected && ra_mem_ready && pspra_net_has_offline_cache(rom_md5)) {
+            pspra_net_set_offline_mode(1);
+            pspDebugScreenPrintf("[OfflineCache] Loading cached Softcore achievements for this ROM...\n");
+            if (pspra_init_regions(ra_regions, ra_num_regions)) {
+                pspra_login(cfg->username, cfg->password);
+                pspra_load_game(rom_md5);
+            }
+        } else if (!wifi_connected && ra_mem_ready) {
+            pspDebugScreenPrintf("[OfflineCache] No cached achievements found for MD5 %s.\n", rom_md5);
+            pspDebugScreenPrintf("[OfflineCache] Launch this ROM once while online to cache it.\n");
         }
 
         // 9. Reserve PSP hardware audio channel

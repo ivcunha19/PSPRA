@@ -10,6 +10,7 @@
 #ifdef __PSP__
 #include <pspkernel.h>
 #include <pspdebug.h>
+#include <pspctrl.h>
 #define PSPRA_LOG(...) do { if (pspra_is_logging_enabled()) pspDebugScreenPrintf(__VA_ARGS__); } while (0)
 #define PSPRA_DELAY_US(us) sceKernelDelayThread(us)
 #else
@@ -281,8 +282,8 @@ int pspra_init_regions(const pspra_memory_region_t* regions, size_t num_regions)
     rc_client_enable_logging(g_client, RC_CLIENT_LOG_LEVEL_INFO, pspra_log_message);
     rc_client_set_event_handler(g_client, pspra_event_handler);
 
-    // Apply hardcore/softcore mode from runtime configuration (default: 0 = Softcore)
-    rc_client_set_hardcore_enabled(g_client, pspra_config_get()->hardcore_mode);
+    // Lock Softcore mode (bundled emulators are not supported for Hardcore mode)
+    rc_client_set_hardcore_enabled(g_client, 0);
 
     // Disable Encore Mode so already-unlocked achievements do not consume CPU every frame
     rc_client_set_encore_mode_enabled(g_client, 0);
@@ -298,6 +299,35 @@ int pspra_init(uint8_t* ram_pointer, uint32_t ram_size) {
     return pspra_init_regions(&region, (ram_pointer != NULL && ram_size > 0) ? 1 : 0);
 }
 
+static int pspra_wait_with_cancel(volatile int* flag, const char* op_name, int timeout_ms) {
+    int elapsed_ms = 0;
+#ifdef __PSP__
+    SceCtrlData pad;
+#endif
+    while (!(*flag)) {
+        pspra_net_process_completed();
+        if (*flag) {
+            return 1;
+        }
+#ifdef __PSP__
+        memset(&pad, 0, sizeof(pad));
+        sceCtrlPeekBufferPositive(&pad, 1);
+        if (pad.Buttons & PSP_CTRL_CIRCLE) {
+            PSPRA_LOG("[PSPRA] %s cancelled by user ([O]). Continuing...\n", op_name);
+            return 0;
+        }
+#endif
+        if (elapsed_ms >= timeout_ms) {
+            PSPRA_LOG("[PSPRA] %s timed out after %d s. Continuing...\n",
+                      op_name, timeout_ms / 1000);
+            return 0;
+        }
+        PSPRA_DELAY_US(10000);
+        elapsed_ms += 10;
+    }
+    return 1;
+}
+
 void pspra_login(const char* username, const char* password) {
     if (!g_client) return;
 
@@ -308,12 +338,14 @@ void pspra_login(const char* username, const char* password) {
     }
 
     g_login_complete = 0;
-    PSPRA_LOG("[PSPRA] Logging in as '%s'...\n", username);
-    rc_client_begin_login_with_password(g_client, username, password, pspra_login_callback, NULL);
+    PSPRA_LOG("[PSPRA] Logging in as '%s'... (press [O] to skip)\n", username);
+    rc_client_async_handle_t* handle =
+        rc_client_begin_login_with_password(g_client, username, password, pspra_login_callback, NULL);
 
-    while (!g_login_complete) {
-        pspra_net_process_completed();
-        PSPRA_DELAY_US(10000);
+    if (!pspra_wait_with_cancel(&g_login_complete, "Login", 20000)) {
+        if (handle) {
+            rc_client_abort_async(g_client, handle);
+        }
     }
 }
 
@@ -321,12 +353,15 @@ void pspra_load_game(const char* rom_hash) {
     if (!g_client) return;
 
     g_load_game_complete = 0;
-    PSPRA_LOG("[PSPRA] Loading game data for hash '%s'...\n", rom_hash);
-    rc_client_begin_load_game(g_client, rom_hash, pspra_load_game_callback, NULL);
+    rc_client_set_hardcore_enabled(g_client, 0);
+    PSPRA_LOG("[PSPRA] Loading game data for hash '%s'... (press [O] to skip)\n", rom_hash);
+    rc_client_async_handle_t* handle =
+        rc_client_begin_load_game(g_client, rom_hash, pspra_load_game_callback, NULL);
 
-    while (!g_load_game_complete) {
-        pspra_net_process_completed();
-        PSPRA_DELAY_US(10000);
+    if (!pspra_wait_with_cancel(&g_load_game_complete, "Game load", 20000)) {
+        if (handle) {
+            rc_client_abort_async(g_client, handle);
+        }
     }
 }
 
@@ -550,10 +585,7 @@ const char* pspra_get_game_title(void) {
 }
 
 int pspra_is_hardcore_enabled(void) {
-    if (g_client) {
-        return rc_client_get_hardcore_enabled(g_client) ? 1 : 0;
-    }
-    return pspra_config_get()->hardcore_mode ? 1 : 0;
+    return 0;
 }
 
 void pspra_reset(void) {

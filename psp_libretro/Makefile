@@ -16,7 +16,7 @@ RCHEEVOS_SRCS = $(wildcard ../external/rcheevos/src/rhash/md5.c) \
 ifeq ($(CORE),snes9x2005)
 BUILD_DIR = build/snes
 TARGET = $(BUILD_DIR)/pspra_snes_libretro
-PSP_EBOOT_TITLE = PSPRA - SNES
+PSP_EBOOT_TITLE = PSPRA v1.0 - SNES
 
 SNES9X_DIR = ../external/snes9x2005
 SNES9X_CORE_DIR = $(SNES9X_DIR)/source
@@ -77,7 +77,7 @@ CORE_LIBS =
 else ifeq ($(CORE),gpsp)
 BUILD_DIR = build/gba
 TARGET = $(BUILD_DIR)/pspra_gba_libretro
-PSP_EBOOT_TITLE = PSPRA - GBA
+PSP_EBOOT_TITLE = PSPRA v1.0 - GBA
 
 GPSP_DIR = ../external/gpsp
 GPSP_COMM_DIR = $(GPSP_DIR)/libretro/libretro-common
@@ -142,7 +142,7 @@ CORE_LIBS = -lm
 else ifeq ($(CORE),unified)
 BUILD_DIR = build/unified
 TARGET = $(BUILD_DIR)/pspra_unified_libretro
-PSP_EBOOT_TITLE = PSPRA - SNES & GBA
+PSP_EBOOT_TITLE = PSPRA v1.0 - SNES & GBA
 
 CORE_C_SRCS =
 CORE_CC_SRCS =
@@ -170,6 +170,7 @@ OBJS = $(patsubst %.c,$(OBJ_DIR)/%.o,$(subst ../,,$(ALL_C_SRCS))) \
        $(patsubst %.S,$(OBJ_DIR)/%.o,$(subst ../,,$(ALL_S_SRCS)))
 
 INCDIR = ../core/include \
+         ../external/bearssl/inc \
          ../external/rcheevos/include \
          ../external/rcheevos/src \
          ../external/rcheevos/src/client \
@@ -199,10 +200,17 @@ ASFLAGS = $(CORE_ASFLAGS)
 LDFLAGS = -Wl,--gc-sections
 
 BUILD_PRX = 1
-LIBS = $(CORE_LIBS) -lpspgu -lpspge -lpspdisplay -lpsppower -lpspaudio -lpspkubridge -lpspsystemctrl_user
+BEARSSL_LIB = ../external/bearssl/libbearssl.a
+LIBS = $(CORE_LIBS) $(BEARSSL_LIB) -lpsprtc -lpspnet_resolver -lpspgu -lpspge -lpspdisplay -lpsppower -lpspaudio -lpspkubridge -lpspsystemctrl_user
 
 PSP_EBOOT = $(BUILD_DIR)/EBOOT.PBP
 PSP_EBOOT_SFO = $(BUILD_DIR)/PARAM.SFO
+ifneq ($(wildcard assets/ICON0.PNG),)
+PSP_EBOOT_ICON = assets/ICON0.PNG
+endif
+ifneq ($(wildcard assets/PIC1.PNG),)
+PSP_EBOOT_PIC1 = assets/PIC1.PNG
+endif
 EXTRA_CLEAN = psp_home_ctrl_bin.h home_prx/psp_home_ctrl.prx home_prx/psp_home_ctrl.elf home_prx/psp_home_ctrl.o
 EXTRA_TARGETS = $(PSP_EBOOT)
 ifeq ($(CORE),unified)
@@ -226,6 +234,11 @@ endif
 .PHONY: unified
 unified:
 	$(MAKE) CORE=unified
+
+$(BEARSSL_LIB):
+	$(MAKE) -C ../external/bearssl -f Makefile.psp
+
+$(OBJ_DIR)/core/src/pspra_net.o: $(BEARSSL_LIB)
 
 psp_home_ctrl_bin.h: home_prx/psp_home_ctrl.c home_prx/Makefile
 	$(MAKE) -C home_prx

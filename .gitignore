@@ -4,6 +4,9 @@ config.ini
 credentials.h
 *secret*
 *token*
+ra_cache/
+saves/
+system/
 
 
 *.gba

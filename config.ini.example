@@ -4,13 +4,18 @@
 [retroachievements]
 username = YOUR_RA_USERNAME
 password = YOUR_RA_PASSWORD
+# Hardcore mode is locked to 0 (Softcore only)
 hardcore_mode = 0
 
 [network]
-proxy_ip = 192.168.1.100
+# use_proxy = 0 uses Direct HTTPS (TLS 1.2) to retroachievements.org (default)
+# use_proxy = 1 uses the optional HTTP proxy.py fallback (requires proxy_ip)
+use_proxy = 0
+proxy_ip =
 proxy_port = 8080
 wifi_profile = 1
 
 [video]
 video_scale = 1
 video_filter = 1
+show_fps = 0

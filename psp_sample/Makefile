@@ -17,6 +17,7 @@ OBJS = $(PSPRA_SRCS:.c=.o)
 OBJS += $(RCHEEVOS_SRCS:.c=.o)
 
 INCDIR = ../core/include \
+../external/bearssl/inc \
 ../external/rcheevos/include \
 ../external/rcheevos/src \
 ../external/rcheevos/src/client \
@@ -29,7 +30,7 @@ CXXFLAGS = $(CFLAGS) -fno-exceptions -fno-rtti
 ASFLAGS = $(CFLAGS)
 
 BUILD_PRX = 1
-LIBS =
+LIBS = ../external/bearssl/libbearssl.a -lpsprtc -lpspnet_resolver
 
 EXTRA_TARGETS = EBOOT.PBP
 PSP_EBOOT_TITLE = PSPRA Client Test
