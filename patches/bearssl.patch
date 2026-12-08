@@ -1,0 +1,74 @@
+diff --git a/src/rand/sysrng.c b/src/rand/sysrng.c
+index 5a92114..aa35556 100644
+--- a/src/rand/sysrng.c
++++ b/src/rand/sysrng.c
+@@ -42,6 +42,12 @@
+ #pragma comment(lib, "advapi32")
+ #endif
+ 
++#ifdef __PSP__
++#include <pspkernel.h>
++#include <psprtc.h>
++#include <stdlib.h>
++#endif
++
+ /*
+  * Seeder that uses the RDRAND opcodes (on x86 CPU).
+  */
+@@ -212,10 +218,56 @@ seeder_rdrand_with_fallback(const br_prng_class **ctx)
+ }
+ #endif
+ 
++/*
++ * Seeder for PlayStation Portable (PSP) using kernel timers, RTC ticks,
++ * and stack/heap address jitter.
++ */
++#ifdef __PSP__
++static int
++seeder_psp(const br_prng_class **ctx)
++{
++	unsigned char tmp[32];
++	static uint32_t counter = 0x5A3C96A5u;
++	uint64_t t_wide;
++	u64 rtc_tick = 0;
++	void *heap_probe;
++	uint32_t mix;
++	size_t u;
++
++	heap_probe = malloc(16);
++	mix = (uint32_t)(uintptr_t)&tmp ^ (uint32_t)(uintptr_t)heap_probe ^ (++counter);
++	if (heap_probe != NULL) {
++		free(heap_probe);
++	}
++
++	for (u = 0; u < sizeof tmp; u += 4) {
++		t_wide = (uint64_t)sceKernelGetSystemTimeWide();
++		sceRtcGetCurrentTick(&rtc_tick);
++		mix ^= (uint32_t)(t_wide & 0xFFFFFFFFu);
++		mix = (mix << 7) | (mix >> 25);
++		mix ^= (uint32_t)(t_wide >> 32);
++		mix ^= (uint32_t)(rtc_tick & 0xFFFFFFFFu);
++		mix = (mix << 13) | (mix >> 19);
++		mix ^= (uint32_t)(rtc_tick >> 32);
++		mix += 0x9E3779B9u + (uint32_t)u;
++		br_enc32le(tmp + u, mix);
++	}
++
++	(*ctx)->update(ctx, tmp, sizeof tmp);
++	return 1;
++}
++#endif
++
+ /* see bearssl_rand.h */
+ br_prng_seeder
+ br_prng_seeder_system(const char **name)
+ {
++#ifdef __PSP__
++	if (name != NULL) {
++		*name = "psp_rtc_timer";
++	}
++	return &seeder_psp;
++#endif
+ #if BR_RDRAND
+ 	if (rdrand_supported()) {
+ 		if (name != NULL) {

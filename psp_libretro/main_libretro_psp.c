@@ -45,7 +45,7 @@ enum CoreKind {
 };
 
 #if defined(CORE_UNIFIED)
-PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
+PSP_MODULE_INFO("ZenithPSP", 0, 0, 1);
 #define CORE_HEAP_KB           (-1)
 #define CORE_HEAP_THRESHOLD_KB (10 * 1024)
 #define CORE_WIFI_BANNER       "SNES & GBA"
@@ -55,7 +55,7 @@ PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
 #define CORE_DEFAULT_AR        (4.0f / 3.0f)
 #define MAX_AUDIO_SAMPLES      704
 #elif defined(CORE_GPSP)
-PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
+PSP_MODULE_INFO("ZenithPSP", 0, 0, 1);
 #define CORE_HEAP_KB           (-1)
 #define CORE_HEAP_THRESHOLD_KB (4 * 1024)
 #define CORE_WIFI_BANNER       "GBA"
@@ -65,7 +65,7 @@ PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
 #define CORE_DEFAULT_AR        (3.0f / 2.0f)
 #define MAX_AUDIO_SAMPLES      704
 #else
-PSP_MODULE_INFO("ZenithPSP", 0, 1, 0);
+PSP_MODULE_INFO("ZenithPSP", 0, 0, 1);
 #define CORE_HEAP_KB           (20 * 1024)
 #define CORE_HEAP_THRESHOLD_KB (4 * 1024)
 #define CORE_WIFI_BANNER       "SNES"

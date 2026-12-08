@@ -1,7 +1,6 @@
 .env
 config.ini
 !config.ini.example
-!psp_libretro/config.ini.example
 credentials.h
 *secret*
 *token*
@@ -10,6 +9,10 @@ roms/
 saves/
 system/
 release_staging/
+external/bearssl/
+external/gpsp/
+external/snes9x2005/
+tests_pc/pspra_test
 
 
 *.gba

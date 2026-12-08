@@ -20,7 +20,7 @@ Play **SNES** (`snes9x2005`) and **GBA** (`gpSP`) games at 60 FPS with Softcore 
 
 ## Installation on PSP
 
-1. Extract the release zip (`ZenithPSP-v0.9.0-beta-Unified.zip`) to the root of your PSP Memory Stick (`ms0:/`) or PSP Go internal storage (`ef0:/`), or copy the built `EBOOT.PBP` and `cores/` folder manually. All runtime paths are strictly relative to the `EBOOT.PBP` folder:
+1. Extract the release zip (`ZenithPSP-v0.1.0-Unified.zip`) to the root of your PSP Memory Stick (`ms0:/`) or PSP Go internal storage (`ef0:/`), or copy the built `EBOOT.PBP` and `cores/` folder manually. All runtime paths are strictly relative to the `EBOOT.PBP` folder:
 
 ```text
 ms0:/PSP/GAME/ZenithPSP/
@@ -35,7 +35,9 @@ ms0:/PSP/GAME/ZenithPSP/
 └── ra_cache/               # Auto-created (offline achievement cache & sync queue)
 ```
 
-2. Copy `config.ini.example` to `config.ini` in the same folder as `EBOOT.PBP` and enter your RetroAchievements credentials:
+2. Configure your RetroAchievements credentials in either of two ways:
+   - **On the PSP (recommended):** Launch ZenithPSP, open **Network & Proxy Settings** (`TRIANGLE`) → **RetroAchievements & Network Setup**, enter your username/password using the PSP On-Screen Keyboard (OSK), and choose **Save & Test Login** to generate `config.ini` automatically.
+   - **Manually on PC:** Copy `config.ini.example` to `config.ini` in the same folder as `EBOOT.PBP` and enter your RetroAchievements credentials:
 
 ```ini
 [retroachievements]
@@ -98,12 +100,18 @@ button_layout = 0
 
 Requires the [PSPDEV SDK (`psp-gcc`, `psp-ar`, `psp-fixup-imports`, `pack-pbp`)](https://pspdev.github.io/).
 
-### 1. Build BearSSL for PSP (MIPS)
+### 1. Fetch and Patch External Dependencies
+```bash
+./scripts/setup_deps.sh
+```
+This initializes the `rcheevos` submodule, clones pinned commits of `BearSSL`, `gpSP`, and `snes9x2005` into `external/`, and applies the PSP patches from `patches/`.
+
+### 2. Build BearSSL for PSP (MIPS)
 ```bash
 make -C external/bearssl -f Makefile.psp -j8
 ```
 
-### 2. Build ZenithPSP Targets
+### 3. Build ZenithPSP Targets
 ```bash
 # Unified build (recommended — SNES + GBA via dynamic PRXs)
 make -C psp_libretro CORE=unified clean && make -C psp_libretro CORE=unified -j8
@@ -114,7 +122,7 @@ make -C psp_libretro CORE=snes9x2005 clean && make -C psp_libretro CORE=snes9x20
 # Standalone GBA build (gpSP)
 make -C psp_libretro CORE=gpsp clean && make -C psp_libretro CORE=gpsp -j8
 
-# Build and package release archive (ZenithPSP-v0.9.0-beta-Unified.zip)
+# Build and package release archive (ZenithPSP-v0.1.0-Unified.zip)
 make -C psp_libretro release
 ```
 

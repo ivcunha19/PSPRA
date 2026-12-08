@@ -43,7 +43,7 @@
 
 #define PSPRA_NET_QUEUE_SIZE 8
 #define PSPRA_HTTP_MAX_RESPONSE_SIZE (2 * 1024 * 1024)
-#define PSPRA_USER_AGENT "ZenithPSP/0.9.0-beta (PlayStation Portable; rcheevos)"
+#define PSPRA_USER_AGENT "ZenithPSP/0.1.0 (PlayStation Portable; rcheevos)"
 
 #define SLOT_FREE         0
 #define SLOT_PENDING_IO   1

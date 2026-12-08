@@ -1,0 +1,90 @@
+diff --git a/libretro.c b/libretro.c
+index f64b71c..5e7b571 100644
+--- a/libretro.c
++++ b/libretro.c
+@@ -249,7 +249,7 @@ void S9xDeinitDisplay(void)
+ void S9xInitDisplay(void)
+ {
+    int32_t h = IMAGE_HEIGHT;
+-   int32_t safety = 32;
++   int32_t safety = 48;
+ 
+    GFX.Pitch = IMAGE_WIDTH * 2;
+ #ifdef DS2_DMA
+@@ -264,10 +264,15 @@ void S9xInitDisplay(void)
+    GFX.ZBuffer_buffer = (uint8_t *) malloc((GFX.Pitch >> 1) * h + safety);
+    GFX.SubZBuffer_buffer = (uint8_t *) malloc((GFX.Pitch >> 1) * h + safety);
+ 
++#if defined(PSP) || defined(PSP_BGR555)
++   GFX.Screen = (uint8_t *)(((uintptr_t)GFX.Screen_buffer + 32 + 15) & ~(uintptr_t)15);
++   GFX.SubScreen = (uint8_t *)(((uintptr_t)GFX.SubScreen_buffer + 32 + 15) & ~(uintptr_t)15);
++#else
+    GFX.Screen = GFX.Screen_buffer + safety;
+    GFX.SubScreen = GFX.SubScreen_buffer + safety;
+-   GFX.ZBuffer = GFX.ZBuffer_buffer + safety;
+-   GFX.SubZBuffer = GFX.SubZBuffer_buffer + safety;
++#endif
++   GFX.ZBuffer = GFX.ZBuffer_buffer + 32;
++   GFX.SubZBuffer = GFX.SubZBuffer_buffer + 32;
+ 
+    GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
+ }
+@@ -441,9 +446,14 @@ void retro_init(void)
+    /* State that the core supports achievements. */
+    environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
+ 
++#if defined(PSP) || defined(PSP_BGR555)
++   rgb565 = RETRO_PIXEL_FORMAT_0RGB1555;
++   environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &rgb565);
++#else
+    rgb565 = RETRO_PIXEL_FORMAT_RGB565;
+    if (environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &rgb565) && log_cb)
+       log_cb(RETRO_LOG_INFO, "Frontend supports RGB565 - will use that instead of XRGB1555.\n");
++#endif
+ 
+    init_sfc_setting();
+    S9xInitMemory();
+diff --git a/source/pixform.h b/source/pixform.h
+index 57b9732..94eca79 100644
+--- a/source/pixform.h
++++ b/source/pixform.h
+@@ -47,7 +47,7 @@
+ #define THIRD_COLOR_MASK_RGB555   0x001F
+ #define ALPHA_BITS_MASK_RGB555    0x0000
+ 
+-#if defined(PSP)
++#if defined(PSP) || defined(PSP_BGR555)
+ /* BGR555 format */
+ #define BUILD_PIXEL_BGR555(R,G,B) (((int32_t) (B) << 10) | ((int32_t) (G) << 5) | (int32_t) (R))
+ #define BUILD_PIXEL2_BGR555(R,G,B) (((int32_t) (B) << 10) | ((int32_t) (G) << 5) | (int32_t) (R))
+@@ -84,7 +84,7 @@
+ #define MAX_RED_D(F)            CONCAT(MAX_RED_,F)
+ #define MAX_BLUE_D(F)           CONCAT(MAX_BLUE_,F)
+ #define MAX_GREEN_D(F)          CONCAT(MAX_GREEN_,F)
+-#if !defined(PSP)
++#if !defined(PSP) && !defined(PSP_BGR555)
+ #define RED_SHIFT_BITS_D(F)     CONCAT(RED_SHIFT_BITS_, F)
+ #define GREEN_SHIFT_BITS_D(F)   CONCAT(GREEN_SHIFT_BITS_, F)
+ #endif
+@@ -102,7 +102,7 @@
+ #define MAX_RED            MAX_RED_D(PIXEL_FORMAT)
+ #define MAX_BLUE           MAX_BLUE_D(PIXEL_FORMAT)
+ #define MAX_GREEN          MAX_GREEN_D(PIXEL_FORMAT)
+-#if !defined(PSP)
++#if !defined(PSP) && !defined(PSP_BGR555)
+ #define RED_SHIFT_BITS     RED_SHIFT_BITS_D(PIXEL_FORMAT)
+ #define GREEN_SHIFT_BITS   GREEN_SHIFT_BITS_D(PIXEL_FORMAT)
+ #endif
+diff --git a/source/port.h b/source/port.h
+index 5defb76..ee8d1dd 100644
+--- a/source/port.h
++++ b/source/port.h
+@@ -8,7 +8,7 @@
+ #include <sys/types.h>
+ #include <retro_inline.h>
+ 
+-#ifdef PSP
++#if defined(PSP) || defined(PSP_BGR555)
+ #define PIXEL_FORMAT BGR555
+ #else
+ #define PIXEL_FORMAT RGB565

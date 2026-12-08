@@ -1,0 +1,31 @@
+# BearSSL static library Makefile for PlayStation Portable (MIPS Allegrex)
+
+CC = psp-gcc
+AR = psp-ar
+RANLIB = psp-ranlib
+PSPSDK = $(shell psp-config --pspsdk-path)
+
+BUILD_DIR = build_psp
+LIB = libbearssl.a
+
+CFLAGS = -G0 -O2 -Wall -Iinc -Isrc -I$(PSPSDK)/include -D__PSP__ \
+         -march=allegrex -ffunction-sections -fdata-sections \
+         -DBR_USE_URANDOM=0 -DBR_USE_GETENTROPY=0 -DBR_USE_WIN32_RAND=0
+
+SRCS = $(shell find src -name "*.c" | sort)
+OBJS = $(patsubst src/%.c,$(BUILD_DIR)/%.o,$(SRCS))
+
+.PHONY: all clean
+
+all: $(LIB)
+
+$(LIB): $(OBJS)
+	$(AR) rcs $@ $(OBJS)
+	$(RANLIB) $@
+
+$(BUILD_DIR)/%.o: src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+clean:
+	rm -rf $(BUILD_DIR) $(LIB)

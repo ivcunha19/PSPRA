@@ -1,5 +1,5 @@
 CORE ?= snes9x2005
-VERSION ?= v0.9.0-beta
+VERSION ?= v0.1.0
 
 PSPRA_SRCS = main_libretro_psp.c \
              psp_osk.c \
@@ -244,10 +244,17 @@ RELEASE_ZIP = ../ZenithPSP-$(VERSION)-Unified.zip
 release:
 	$(MAKE) CORE=unified clean && $(MAKE) CORE=unified
 	rm -rf $(RELEASE_STAGING) $(RELEASE_ZIP)
-	mkdir -p $(RELEASE_APP_DIR)/cores $(RELEASE_APP_DIR)/roms $(RELEASE_APP_DIR)/saves $(RELEASE_APP_DIR)/system
+	mkdir -p $(RELEASE_APP_DIR)/cores $(RELEASE_APP_DIR)/roms $(RELEASE_APP_DIR)/saves $(RELEASE_APP_DIR)/system $(RELEASE_APP_DIR)/licenses
 	cp build/unified/EBOOT.PBP $(RELEASE_APP_DIR)/EBOOT.PBP
 	cp build/unified/cores/snes9x2005.prx $(RELEASE_APP_DIR)/cores/snes9x2005.prx
 	cp build/unified/cores/gpsp.prx $(RELEASE_APP_DIR)/cores/gpsp.prx
+	cp ../config.ini.example $(RELEASE_APP_DIR)/config.ini.example
+	cp ../README.md $(RELEASE_APP_DIR)/README.md
+	cp ../LICENSE $(RELEASE_APP_DIR)/LICENSE
+	cp ../external/bearssl/LICENSE.txt $(RELEASE_APP_DIR)/licenses/BearSSL-LICENSE.txt
+	cp ../external/gpsp/COPYING $(RELEASE_APP_DIR)/licenses/gpSP-COPYING.txt
+	cp ../external/snes9x2005/copyright $(RELEASE_APP_DIR)/licenses/snes9x2005-copyright.txt
+	cp ../external/rcheevos/LICENSE $(RELEASE_APP_DIR)/licenses/rcheevos-LICENSE.txt
 	printf "Place your SNES (.sfc, .smc) and GBA (.gba) ROM files in this folder.\n" > $(RELEASE_APP_DIR)/roms/PUT_ROMS_HERE.txt
 	printf "Battery saves (.srm) and save states (.state0 - .state9) are stored in this folder.\n" > $(RELEASE_APP_DIR)/saves/SAVES_STORED_HERE.txt
 	printf "Optional: place gba_bios.bin here if you prefer the original GBA BIOS over gpSP's built-in open-source BIOS.\n" > $(RELEASE_APP_DIR)/system/OPTIONAL_GBA_BIOS_HERE.txt

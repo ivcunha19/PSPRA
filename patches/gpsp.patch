@@ -1,0 +1,85 @@
+diff --git a/cpu_threaded.c b/cpu_threaded.c
+index 923d962..4cdc3ff 100644
+--- a/cpu_threaded.c
++++ b/cpu_threaded.c
+@@ -227,8 +227,12 @@ typedef struct
+ 
+ #if defined(PSP)
+   void platform_cache_sync(void *baseaddr, void *endptr) {
+-    sceKernelDcacheWritebackRange(baseaddr, ((char*)endptr) - ((char*)baseaddr));
+-    sceKernelIcacheInvalidateRange(baseaddr, ((char*)endptr) - ((char*)baseaddr));
++    uintptr_t start = (uintptr_t)baseaddr & ~(uintptr_t)63;
++    uintptr_t end = ((uintptr_t)endptr + 63u) & ~(uintptr_t)63;
++    if (end > start) {
++      sceKernelDcacheWritebackRange((void *)start, (unsigned int)(end - start));
++      sceKernelIcacheInvalidateRange((void *)start, (unsigned int)(end - start));
++    }
+   }
+ #elif defined(PS2)
+   void platform_cache_sync(void *baseaddr, void *endptr) {
+diff --git a/gba_memory.c b/gba_memory.c
+index 1e304ee..a22363a 100644
+--- a/gba_memory.c
++++ b/gba_memory.c
+@@ -2536,8 +2536,12 @@ u8 *load_gamepak_page(u32 physical_index)
+ void init_gamepak_buffer(void)
+ {
+   unsigned i;
+-  // Try to allocate up to 32 blocks of 1MB each
++  // Try to allocate up to ROM_BUFFER_SIZE blocks of 1MB each while preserving
++  // heap headroom for RetroAchievements and save states on memory-constrained PSPs.
+   gamepak_buffer_count = 0;
++#if defined(PSP)
++  void *psp_headroom = malloc(6 * 1024 * 1024);
++#endif
+   while (gamepak_buffer_count < ROM_BUFFER_SIZE)
+   {
+     void *ptr = malloc(gamepak_buffer_blocksize);
+@@ -2545,6 +2549,10 @@ void init_gamepak_buffer(void)
+       break;
+     gamepak_buffers[gamepak_buffer_count++] = (u8*)ptr;
+   }
++#if defined(PSP)
++  if (psp_headroom)
++    free(psp_headroom);
++#endif
+ 
+   // Initialize the memory map structure
+   for (i = 0; i < 1024; i++)
+diff --git a/libretro/libretro.c b/libretro/libretro.c
+index ed2a7d2..3518bd5 100644
+--- a/libretro/libretro.c
++++ b/libretro/libretro.c
+@@ -1378,6 +1378,14 @@ void retro_run(void)
+     * be skipped */
+    skip_next_frame = 0;
+ 
++   {
++      int av_enable = 1 | 2;
++      if (environ_cb &&
++          environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable) &&
++          !(av_enable & 1))
++         skip_next_frame = 1;
++   }
++
+    if (current_frameskip_type != no_frameskip)
+    {
+       switch (current_frameskip_type)
+diff --git a/mips/mips_emit.h b/mips/mips_emit.h
+index 61e02da..614fd01 100644
+--- a/mips/mips_emit.h
++++ b/mips/mips_emit.h
+@@ -2852,6 +2852,13 @@ void init_emitter(bool must_swap) {
+   // Ensure rom flushes do not wipe this area
+   rom_cache_watermark = (u32)(translation_ptr - rom_translation_cache);
+ 
++#if defined(PSP)
++  {
++    extern void platform_cache_sync(void *baseaddr, void *endptr);
++    platform_cache_sync(&rom_translation_cache[0], translation_ptr);
++  }
++#endif
++
+   init_bios_hooks();
+ }
+ 
