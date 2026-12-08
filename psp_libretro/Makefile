@@ -2,6 +2,7 @@ CORE ?= snes9x2005
 VERSION ?= v0.9.0-beta
 
 PSPRA_SRCS = main_libretro_psp.c \
+             psp_osk.c \
              ../core/src/pspra_config.c \
              ../core/src/pspra_net.c \
              ../core/src/pspra_client.c
@@ -202,7 +203,7 @@ LDFLAGS = -Wl,--gc-sections
 
 BUILD_PRX = 1
 BEARSSL_LIB = ../external/bearssl/libbearssl.a
-LIBS = $(CORE_LIBS) $(BEARSSL_LIB) -lpsprtc -lpspnet_resolver -lpspgu -lpspge -lpspdisplay -lpsppower -lpspaudio -lpspkubridge -lpspsystemctrl_user
+LIBS = $(CORE_LIBS) $(BEARSSL_LIB) -lpsputility -lpsprtc -lpspnet_resolver -lpspgu -lpspge -lpspdisplay -lpsppower -lpspaudio -lpspkubridge -lpspsystemctrl_user
 
 PSP_EBOOT = $(BUILD_DIR)/EBOOT.PBP
 PSP_EBOOT_SFO = $(BUILD_DIR)/PARAM.SFO
@@ -247,7 +248,6 @@ release:
 	cp build/unified/EBOOT.PBP $(RELEASE_APP_DIR)/EBOOT.PBP
 	cp build/unified/cores/snes9x2005.prx $(RELEASE_APP_DIR)/cores/snes9x2005.prx
 	cp build/unified/cores/gpsp.prx $(RELEASE_APP_DIR)/cores/gpsp.prx
-	cp config.ini.example $(RELEASE_APP_DIR)/config.ini.example
 	printf "Place your SNES (.sfc, .smc) and GBA (.gba) ROM files in this folder.\n" > $(RELEASE_APP_DIR)/roms/PUT_ROMS_HERE.txt
 	printf "Battery saves (.srm) and save states (.state0 - .state9) are stored in this folder.\n" > $(RELEASE_APP_DIR)/saves/SAVES_STORED_HERE.txt
 	printf "Optional: place gba_bios.bin here if you prefer the original GBA BIOS over gpSP's built-in open-source BIOS.\n" > $(RELEASE_APP_DIR)/system/OPTIONAL_GBA_BIOS_HERE.txt

@@ -33,6 +33,9 @@ static size_t                g_num_memory_regions = 0;
 
 static volatile int g_login_complete = 0;
 static volatile int g_load_game_complete = 0;
+static int  g_last_login_result = RC_OK;
+static char g_last_login_error[128] = {0};
+static char g_last_login_user[64] = {0};
 
 static char g_notification_text[128] = {0};
 static int  g_notification_frames = 0;
@@ -177,17 +180,23 @@ static void pspra_login_callback(int result, const char* error_message,
                                  rc_client_t* client, void* userdata) {
     (void)userdata;
 
+    g_last_login_result = result;
     if (result != RC_OK) {
-        PSPRA_LOG("[PSPRA] Login failed: %s\n", error_message);
+        snprintf(g_last_login_error, sizeof(g_last_login_error), "%s",
+                 (error_message && error_message[0] != '\0') ? error_message : "Authentication failed");
+        g_last_login_user[0] = '\0';
+        PSPRA_LOG("[PSPRA] Login failed: %s\n", g_last_login_error);
         g_login_complete = 1;
         return;
     }
 
+    g_last_login_error[0] = '\0';
     const rc_client_user_t* user = rc_client_get_user_info(client);
     if (user) {
-        PSPRA_LOG("[PSPRA] Logged in as %s (Softcore Score: %u pts)\n",
+        snprintf(g_last_login_user, sizeof(g_last_login_user), "%s", user->display_name);
+        PSPRA_LOG("[PSPRA] Logged in as %s (Score: %u pts)\n",
                   user->display_name,
-                  user->score_casual);
+                  pspra_config_get()->hardcore_mode ? user->score : user->score_casual);
     }
 
     g_login_complete = 1;
@@ -257,6 +266,7 @@ int pspra_init_regions(const pspra_memory_region_t* regions, size_t num_regions)
     }
 
     if (g_client) {
+        rc_client_set_hardcore_enabled(g_client, pspra_config_get()->hardcore_mode ? 1 : 0);
         if (g_logging_enabled) {
             rc_client_enable_logging(g_client, RC_CLIENT_LOG_LEVEL_INFO, pspra_log_message);
         } else {
@@ -282,8 +292,8 @@ int pspra_init_regions(const pspra_memory_region_t* regions, size_t num_regions)
     rc_client_enable_logging(g_client, RC_CLIENT_LOG_LEVEL_INFO, pspra_log_message);
     rc_client_set_event_handler(g_client, pspra_event_handler);
 
-    // Lock Softcore mode (bundled emulators are not supported for Hardcore mode)
-    rc_client_set_hardcore_enabled(g_client, 0);
+    // Sync Hardcore mode preference from config.ini
+    rc_client_set_hardcore_enabled(g_client, pspra_config_get()->hardcore_mode ? 1 : 0);
 
     // Disable Encore Mode so already-unlocked achievements do not consume CPU every frame
     rc_client_set_encore_mode_enabled(g_client, 0);
@@ -347,6 +357,64 @@ void pspra_login(const char* username, const char* password) {
             rc_client_abort_async(g_client, handle);
         }
     }
+}
+
+int pspra_test_login(const char* username, const char* password,
+                     char* out_status, size_t out_status_cap) {
+    if (!username || username[0] == '\0' || !password || password[0] == '\0') {
+        if (out_status && out_status_cap > 0) {
+            snprintf(out_status, out_status_cap, "Error: Username and password are required.");
+        }
+        return 0;
+    }
+
+    if (!g_client) {
+        if (!pspra_init_regions(NULL, 0)) {
+            if (out_status && out_status_cap > 0) {
+                snprintf(out_status, out_status_cap, "Error: Failed to initialize rcheevos client.");
+            }
+            return 0;
+        }
+    }
+
+    if (rc_client_get_user_info(g_client) != NULL) {
+        rc_client_logout(g_client);
+    }
+
+    rc_client_set_hardcore_enabled(g_client, pspra_config_get()->hardcore_mode ? 1 : 0);
+    pspra_net_set_offline_mode(0);
+
+    g_login_complete = 0;
+    g_last_login_result = RC_LOGIN_REQUIRED;
+    g_last_login_error[0] = '\0';
+    g_last_login_user[0] = '\0';
+
+    rc_client_async_handle_t* handle =
+        rc_client_begin_login_with_password(g_client, username, password, pspra_login_callback, NULL);
+
+    if (!pspra_wait_with_cancel(&g_login_complete, "Login", 20000)) {
+        if (handle) {
+            rc_client_abort_async(g_client, handle);
+        }
+        if (out_status && out_status_cap > 0) {
+            snprintf(out_status, out_status_cap, "Login timed out or cancelled.");
+        }
+        return 0;
+    }
+
+    if (g_last_login_result == RC_OK) {
+        if (out_status && out_status_cap > 0) {
+            snprintf(out_status, out_status_cap, "Logged in as %s!",
+                     (g_last_login_user[0] != '\0') ? g_last_login_user : username);
+        }
+        return 1;
+    }
+
+    if (out_status && out_status_cap > 0) {
+        snprintf(out_status, out_status_cap, "Login failed: %s",
+                 (g_last_login_error[0] != '\0') ? g_last_login_error : "Unknown error");
+    }
+    return 0;
 }
 
 void pspra_load_game(const char* rom_hash) {

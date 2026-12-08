@@ -1,6 +1,6 @@
-# PSPRA v1.0 — PlayStation Portable RetroAchievements Frontend
+# ZenithPSP — PlayStation Portable RetroAchievements Frontend
 
-**PSPRA** is a lightweight, native PlayStation Portable (PSP-1000 / 2000 / 3000 / Go) Libretro frontend with built-in **RetroAchievements** support powered by [`rcheevos`](https://github.com/RetroAchievements/rcheevos) and **native TLS 1.2 HTTPS** via [BearSSL](https://www.bearssl.org/).
+**ZenithPSP** is a lightweight, native PlayStation Portable (PSP-1000 / 2000 / 3000 / Go) Libretro frontend with built-in **RetroAchievements** support powered by [`rcheevos`](https://github.com/RetroAchievements/rcheevos) and **native TLS 1.2 HTTPS** via [BearSSL](https://www.bearssl.org/).
 
 Play **SNES** (`snes9x2005`) and **GBA** (`gpSP`) games at 60 FPS with Softcore achievements directly over Wi-Fi — **no PC or external proxy required**.
 
@@ -13,17 +13,17 @@ Play **SNES** (`snes9x2005`) and **GBA** (`gpSP`) games at 60 FPS with Softcore 
 - **Softcore Mode (Locked):** Permanently locked to Softcore mode (bundled PSP cores are not Hardcore-approved), keeping Save States and Load States always available.
 - **Native Offline Cache & Auto-Sync (Softcore):** Launch a ROM once while online to cache its achievement set in `ra_cache/`. Subsequent offline sessions earn Softcore achievements locally and automatically sync them back to RetroAchievements on your next Wi-Fi connection.
 - **Unified Dynamic PRX Build:** Single `EBOOT.PBP` that dynamically loads `cores/snes9x2005.prx` or `cores/gpsp.prx` depending on the selected ROM, plus standalone single-core builds.
-- **In-Game Home Menu & Button-by-Button Remapping:** Pause menu with Save/Load States (10 slots), live Achievements viewer, Resolution/Filter/FPS toggles, and per-button remapping saved automatically to `config.ini`.
+- **In-Game Home Menu & Button-by-Button Remapping:** Pause menu with Save/Load States (10 slots), live Achievements viewer, Resolution/Filter/FPS toggles, per-button remapping, and a **Save Settings** action that writes active preferences to `config.ini`.
 - **Standby / Resume Safe:** Automatically flushes SRAM on PSP suspend, re-asserts 333/166 MHz clocks, and reconnects Wi-Fi after waking from sleep.
 
 ---
 
 ## Installation on PSP
 
-1. Copy the built `EBOOT.PBP` (and `cores/` folder if using the **Unified** build) to your Memory Stick:
+1. Extract the release zip (`ZenithPSP-v0.9.0-beta-Unified.zip`) to the root of your PSP Memory Stick (`ms0:/`) or PSP Go internal storage (`ef0:/`), or copy the built `EBOOT.PBP` and `cores/` folder manually. All runtime paths are strictly relative to the `EBOOT.PBP` folder:
 
 ```text
-ms0:/PSP/GAME/PSPRA/
+ms0:/PSP/GAME/ZenithPSP/
 ├── EBOOT.PBP
 ├── config.ini
 ├── cores/                  # Required for CORE=unified build
@@ -55,6 +55,9 @@ wifi_profile = 1
 video_scale = 1
 video_filter = 1
 show_fps = 0
+
+[controls]
+button_layout = 0
 ```
 
 > **Important:** Make sure your PSP's **Date & Time** is set accurately in XMB Settings so BearSSL can validate TLS certificates (`retroachievements.org`).
@@ -77,7 +80,7 @@ show_fps = 0
 5. **Back to Games Library** (`CIRCLE (O)` also returns).
 
 ### In-Game Controls
-- **`HOME`** — Open In-Game Pause Menu (Resume, Save/Load State, Achievements, Resolution, Video Filter, FPS Counter, **Controls / Remap Buttons**, Close Content, Exit to XMB)
+- **`HOME`** — Open In-Game Pause Menu (Resume, Save/Load State, Achievements, Resolution, Video Filter, FPS Counter, **Controls / Remap Buttons**, **Save Settings**, Close Content, Exit to XMB)
 - **`L + R + START + SELECT`** — Emergency exit to XMB (flushes SRAM first)
 - **Button Remapping:** Open **Controls / Remap Buttons** in the Pause Menu, press **`X`** on any SNES/GBA button, then press any physical PSP button (`X`, `O`, `Square`, `Triangle`, `L`, `R`, `START`, `SELECT`) to bind it (auto-swaps duplicates and saves to `config.ini`).
 
@@ -85,8 +88,8 @@ show_fps = 0
 
 ## Offline Achievements & Sync Workflow
 
-1. Connect to Wi-Fi in **Network & Proxy Settings** and launch a game once. PSPRA automatically caches the login session and game achievement sets into `ra_cache/`.
-2. Next time you launch that game **without Wi-Fi**, PSPRA loads the cached Softcore achievements automatically and queues any unlocks into `ra_cache/pending_unlocks.txt`.
+1. Connect to Wi-Fi in **Network & Proxy Settings** and launch a game once. ZenithPSP automatically caches the login session and game achievement sets into `ra_cache/`.
+2. Next time you launch that game **without Wi-Fi**, ZenithPSP loads the cached Softcore achievements automatically and queues any unlocks into `ra_cache/pending_unlocks.txt`.
 3. When you reconnect to Wi-Fi in **Network & Proxy Settings**, all queued Softcore unlocks sync automatically to `retroachievements.org`.
 
 ---
@@ -100,7 +103,7 @@ Requires the [PSPDEV SDK (`psp-gcc`, `psp-ar`, `psp-fixup-imports`, `pack-pbp`)]
 make -C external/bearssl -f Makefile.psp -j8
 ```
 
-### 2. Build PSPRA Targets
+### 2. Build ZenithPSP Targets
 ```bash
 # Unified build (recommended — SNES + GBA via dynamic PRXs)
 make -C psp_libretro CORE=unified clean && make -C psp_libretro CORE=unified -j8
@@ -110,6 +113,9 @@ make -C psp_libretro CORE=snes9x2005 clean && make -C psp_libretro CORE=snes9x20
 
 # Standalone GBA build (gpSP)
 make -C psp_libretro CORE=gpsp clean && make -C psp_libretro CORE=gpsp -j8
+
+# Build and package release archive (ZenithPSP-v0.9.0-beta-Unified.zip)
+make -C psp_libretro release
 ```
 
 Outputs are placed in:

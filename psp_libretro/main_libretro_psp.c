@@ -33,6 +33,7 @@
 #include "pspra_config.h"
 #include "pspra_net.h"
 #include "pspra_client.h"
+#include "psp_osk.h"
 #include "psp_home_ctrl_bin.h"
 #if defined(CORE_UNIFIED)
 #include "pspra_core_api.h"
@@ -952,6 +953,7 @@ static void scan_rom_directory_append(const char *dir_path, int add_dir_prefix,
 // Returns 1 if a ROM was selected (path written to out_path), 0 if user chose to exit
 static int g_active_wifi_profile = 1;
 static int psp_network_settings_menu(int *wifi_connected);
+static int psp_account_setup_menu(int *wifi_connected);
 
 static int select_rom_file(char *out_path, size_t max_len,
                            enum CoreKind *out_kind, int *wifi_connected) {
@@ -972,7 +974,7 @@ static int select_rom_file(char *out_path, size_t max_len,
     sceCtrlReadBufferPositive(&old_pad, 1);
 
     int selected = 0;
-    const int max_visible = 17;
+    const int max_visible = 16;
 
     while (g_running) {
         const pspra_config_t *cfg = pspra_config_get();
@@ -985,14 +987,15 @@ static int select_rom_file(char *out_path, size_t max_len,
         pspDebugScreenPrintf("  ZenithPSP %s  |  Games Library\n", CORE_WIFI_BANNER);
         pspDebugScreenPrintf("==================================================================\n");
         if (pspra_config_has_valid_credentials()) {
+            const char *mode_tag = cfg->hardcore_mode ? "HARDCORE" : "SOFTCORE";
             if (pending_unlocks > 0) {
-                pspDebugScreenPrintf("  Account: %s [SOFTCORE] | Pending Sync: %d\n",
-                                     cfg->username, pending_unlocks);
+                pspDebugScreenPrintf("  Account: %s [%s] | Pending Sync: %d\n",
+                                     cfg->username, mode_tag, pending_unlocks);
             } else {
-                pspDebugScreenPrintf("  Account: %s [SOFTCORE]\n", cfg->username);
+                pspDebugScreenPrintf("  Account: %s [%s]\n", cfg->username, mode_tag);
             }
         } else {
-            pspDebugScreenPrintf("  Account: Not configured (edit config.ini for RetroAchievements)\n");
+            pspDebugScreenPrintf("  Account: Not configured (press SELECT for Account Setup)\n");
         }
         if (is_online) {
             pspDebugScreenPrintf("  Wi-Fi:   Connected (Profile #%d)\n", g_active_wifi_profile);
@@ -1037,10 +1040,11 @@ static int select_rom_file(char *out_path, size_t max_len,
             }
         }
 
-        pspDebugScreenSetXY(0, 27);
+        pspDebugScreenSetXY(0, 26);
         pspDebugScreenPrintf("------------------------------------------------------------------\n");
-        pspDebugScreenPrintf("  [UP/DOWN]  Select Game          [X]     Launch Selected Game\n");
-        pspDebugScreenPrintf("  [TRIANGLE] Network & Proxy      [START] Exit to XMB\n");
+        pspDebugScreenPrintf("  [UP/DOWN]  Select Game           [X]        Launch Selected Game\n");
+        pspDebugScreenPrintf("  [SELECT]   Account & Wi-Fi Setup [TRIANGLE] Network & Proxy\n");
+        pspDebugScreenPrintf("  [START]    Exit to XMB\n");
 
         while (g_running) {
             sceCtrlReadBufferPositive(&pad, 1);
@@ -1062,6 +1066,13 @@ static int select_rom_file(char *out_path, size_t max_len,
                     *out_kind = g_rom_kinds[selected];
                 }
                 return 1;
+            }
+            if (pressed & PSP_CTRL_SELECT) {
+                if (psp_account_setup_menu(wifi_connected) < 0) {
+                    return 0;
+                }
+                sceCtrlReadBufferPositive(&old_pad, 1);
+                break;
             }
             if (pressed & PSP_CTRL_TRIANGLE) {
                 if (psp_network_settings_menu(wifi_connected) < 0) {
@@ -1422,10 +1433,12 @@ static int psp_network_settings_menu(int *wifi_connected) {
             pspDebugScreenPrintf("  Active Method: Direct HTTPS (TLS 1.2)\n");
         }
         if (pspra_config_has_valid_credentials()) {
-            pspDebugScreenPrintf("  RA Account:    %s [SOFTCORE] | Pending Sync: %d\n",
-                                 cfg->username, pending_unlocks);
+            pspDebugScreenPrintf("  RA Account:    %s [%s] | Pending Sync: %d\n",
+                                 cfg->username,
+                                 cfg->hardcore_mode ? "HARDCORE" : "SOFTCORE",
+                                 pending_unlocks);
         } else {
-            pspDebugScreenPrintf("  RA Account:    Not configured (edit config.ini)\n");
+            pspDebugScreenPrintf("  RA Account:    Not configured (press SELECT in ROM list)\n");
         }
         if (status_notice[0] != '\0') {
             pspDebugScreenPrintf("  >> %s\n", status_notice);
@@ -1524,7 +1537,7 @@ static int psp_network_settings_menu(int *wifi_connected) {
                         }
                         if (g_active_wifi_profile != cfg->wifi_profile) {
                             pspra_config_set_wifi_profile(g_active_wifi_profile);
-                            pspra_config_save();
+                            pspra_config_save("config.ini", NULL);
                         }
                         pspra_net_set_offline_mode(0);
                         int queued = pspra_net_get_pending_unlock_count();
@@ -1545,7 +1558,7 @@ static int psp_network_settings_menu(int *wifi_connected) {
                 } else if (selected == 1) {
                     if (proxy_active) {
                         pspra_config_set_use_proxy(0);
-                        if (pspra_config_save()) {
+                        if (pspra_config_save("config.ini", NULL)) {
                             snprintf(status_notice, sizeof(status_notice),
                                      "Switched to Direct HTTPS (saved to config.ini)");
                         } else {
@@ -1554,7 +1567,7 @@ static int psp_network_settings_menu(int *wifi_connected) {
                         }
                     } else if (cfg->proxy_ip[0] != '\0') {
                         pspra_config_set_use_proxy(1);
-                        if (pspra_config_save()) {
+                        if (pspra_config_save("config.ini", NULL)) {
                             snprintf(status_notice, sizeof(status_notice),
                                      "Switched to HTTP Proxy %s:%d (saved)",
                                      cfg->proxy_ip, cfg->proxy_port);
@@ -1593,6 +1606,257 @@ static int psp_network_settings_menu(int *wifi_connected) {
                     }
                     snprintf(status_notice, sizeof(status_notice),
                              "Wi-Fi disconnected. Cached games will earn offline unlocks.");
+                    break;
+                } else {
+                    return 0;
+                }
+            }
+            sceDisplayWaitVblankStart();
+        }
+    }
+
+    return -1;
+}
+
+static void format_wifi_profile_label(int profile_id, char *out_buf, size_t out_cap) {
+    if (sceUtilityCheckNetParam(profile_id) == 0) {
+        netData ssid_data;
+        memset(&ssid_data, 0, sizeof(ssid_data));
+        if (sceUtilityGetNetParam(profile_id, PSP_NETPARAM_SSID, &ssid_data) == 0 &&
+            ssid_data.asString[0] != '\0') {
+            snprintf(out_buf, out_cap, "#%d (%s)", profile_id, ssid_data.asString);
+            return;
+        }
+        netData name_data;
+        memset(&name_data, 0, sizeof(name_data));
+        if (sceUtilityGetNetParam(profile_id, PSP_NETPARAM_NAME, &name_data) == 0 &&
+            name_data.asString[0] != '\0') {
+            snprintf(out_buf, out_cap, "#%d (%s)", profile_id, name_data.asString);
+            return;
+        }
+        snprintf(out_buf, out_cap, "#%d (Saved)", profile_id);
+    } else {
+        snprintf(out_buf, out_cap, "#%d (Not configured)", profile_id);
+    }
+}
+
+// Returns: 0 = return to Games Library, -1 = exit to XMB
+static int psp_account_setup_menu(int *wifi_connected) {
+    pspra_config_t edit_cfg = *pspra_config_get();
+    if (edit_cfg.wifi_profile < 1 || edit_cfg.wifi_profile > 10) {
+        edit_cfg.wifi_profile = 1;
+    }
+
+    SceCtrlData pad, old_pad;
+    sceCtrlReadBufferPositive(&old_pad, 1);
+
+    int selected = 0;
+    const int num_items = 6;
+    char status_notice[128] = "";
+
+    while (g_running) {
+        char wifi_label[80];
+        format_wifi_profile_label(edit_cfg.wifi_profile, wifi_label, sizeof(wifi_label));
+        int is_online = (wifi_connected && *wifi_connected) ? 1 : 0;
+
+        pspDebugScreenClear();
+        pspDebugScreenSetXY(0, 0);
+        pspDebugScreenPrintf("==================================================================\n");
+        pspDebugScreenPrintf("  ZenithPSP %s  |  RetroAchievements & Network Setup\n", CORE_WIFI_BANNER);
+        pspDebugScreenPrintf("==================================================================\n");
+        pspDebugScreenPrintf("  Wi-Fi Status:  %s", is_online ? "Connected" : "Offline");
+        if (is_online) {
+            pspDebugScreenPrintf(" (Profile #%d)\n", g_active_wifi_profile);
+        } else {
+            pspDebugScreenPrintf("\n");
+        }
+        if (pspra_config_is_proxy_active()) {
+            pspDebugScreenPrintf("  TLS Method:    HTTP Proxy (%s:%d)\n",
+                                 edit_cfg.proxy_ip, edit_cfg.proxy_port);
+        } else {
+            pspDebugScreenPrintf("  TLS Method:    Direct HTTPS (BearSSL TLS 1.2)\n");
+        }
+        if (status_notice[0] != '\0') {
+            pspDebugScreenPrintf("  >> %s\n", status_notice);
+        }
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  Account & Network Configuration:\n\n");
+
+        pspDebugScreenPrintf("  %s 1. Username:      %s\n",
+                             (selected == 0) ? ">" : " ",
+                             (edit_cfg.username[0] != '\0') ? edit_cfg.username : "(Not set)");
+        pspDebugScreenPrintf("  %s 2. Password:      %s\n",
+                             (selected == 1) ? ">" : " ",
+                             (edit_cfg.password[0] != '\0') ? "********" : "(Not set)");
+        pspDebugScreenPrintf("  %s 3. Wi-Fi Profile: < %s >\n",
+                             (selected == 2) ? ">" : " ",
+                             wifi_label);
+        pspDebugScreenPrintf("  %s 4. Hardcore Mode: < %s >\n",
+                             (selected == 3) ? ">" : " ",
+                             edit_cfg.hardcore_mode ? "ON" : "OFF");
+        pspDebugScreenPrintf("  %s 5. Save & Test Login\n",
+                             (selected == 4) ? ">" : " ");
+        pspDebugScreenPrintf("  %s 6. Back to ROMs\n",
+                             (selected == 5) ? ">" : " ");
+
+        pspDebugScreenSetXY(0, 20);
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        if (selected == 0) {
+            pspDebugScreenPrintf("  Press [X] to enter your RetroAchievements username via OSK.\n");
+        } else if (selected == 1) {
+            pspDebugScreenPrintf("  Press [X] to enter your RetroAchievements password via OSK.\n");
+            pspDebugScreenPrintf("  (Stored locally in config.ini; masked on screen.)\n");
+        } else if (selected == 2) {
+            pspDebugScreenPrintf("  Press [LEFT/RIGHT] to choose a saved PSP Wi-Fi profile (1-10).\n");
+            pspDebugScreenPrintf("  Configure networks in PSP XMB Settings -> Network Settings.\n");
+        } else if (selected == 3) {
+            pspDebugScreenPrintf("  Press [LEFT/RIGHT] or [X] to toggle Hardcore Mode (ON/OFF).\n");
+            pspDebugScreenPrintf("  Hardcore mode disables Load State while active.\n");
+        } else if (selected == 4) {
+            pspDebugScreenPrintf("  Saves settings to config.ini, connects to the selected Wi-Fi\n");
+            pspDebugScreenPrintf("  profile, and verifies RetroAchievements authentication live.\n");
+        } else {
+            pspDebugScreenPrintf("  Returns to the ROM browser.\n");
+        }
+
+        pspDebugScreenSetXY(0, 26);
+        pspDebugScreenPrintf("------------------------------------------------------------------\n");
+        pspDebugScreenPrintf("  [UP/DOWN] Navigate   [LEFT/RIGHT] Change   [X] Edit / Confirm\n");
+        pspDebugScreenPrintf("  [O]       Back to ROMs                     [START] Exit to XMB\n");
+
+        while (g_running) {
+            sceCtrlReadBufferPositive(&pad, 1);
+            unsigned int pressed = pad.Buttons & ~old_pad.Buttons;
+            old_pad = pad;
+
+            if (pressed & PSP_CTRL_UP) {
+                selected = (selected - 1 + num_items) % num_items;
+                break;
+            }
+            if (pressed & PSP_CTRL_DOWN) {
+                selected = (selected + 1) % num_items;
+                break;
+            }
+            if (pressed & PSP_CTRL_LEFT) {
+                if (selected == 2) {
+                    edit_cfg.wifi_profile = (edit_cfg.wifi_profile <= 1) ? 10 : (edit_cfg.wifi_profile - 1);
+                    break;
+                } else if (selected == 3) {
+                    edit_cfg.hardcore_mode = !edit_cfg.hardcore_mode;
+                    break;
+                }
+            }
+            if (pressed & PSP_CTRL_RIGHT) {
+                if (selected == 2) {
+                    edit_cfg.wifi_profile = (edit_cfg.wifi_profile >= 10) ? 1 : (edit_cfg.wifi_profile + 1);
+                    break;
+                } else if (selected == 3) {
+                    edit_cfg.hardcore_mode = !edit_cfg.hardcore_mode;
+                    break;
+                }
+            }
+            if (pressed & PSP_CTRL_CIRCLE) {
+                return 0;
+            }
+            if (pressed & PSP_CTRL_START) {
+                return -1;
+            }
+            if (pressed & PSP_CTRL_CROSS) {
+                if (selected == 0) {
+                    if (psp_osk_input("Enter RetroAchievements Username",
+                                      edit_cfg.username,
+                                      edit_cfg.username,
+                                      sizeof(edit_cfg.username))) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Username updated (select Save & Test Login to save).");
+                    }
+                    sceCtrlReadBufferPositive(&old_pad, 1);
+                    break;
+                } else if (selected == 1) {
+                    if (psp_osk_input("Enter RetroAchievements Password",
+                                      edit_cfg.password,
+                                      edit_cfg.password,
+                                      sizeof(edit_cfg.password))) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Password updated (select Save & Test Login to save).");
+                    }
+                    sceCtrlReadBufferPositive(&old_pad, 1);
+                    break;
+                } else if (selected == 2) {
+                    edit_cfg.wifi_profile = (edit_cfg.wifi_profile >= 10) ? 1 : (edit_cfg.wifi_profile + 1);
+                    break;
+                } else if (selected == 3) {
+                    edit_cfg.hardcore_mode = !edit_cfg.hardcore_mode;
+                    break;
+                } else if (selected == 4) {
+                    pspDebugScreenClear();
+                    pspDebugScreenSetXY(0, 0);
+                    pspDebugScreenPrintf("==================================================================\n");
+                    pspDebugScreenPrintf("  ZenithPSP %s  |  Save & Test Login\n", CORE_WIFI_BANNER);
+                    pspDebugScreenPrintf("==================================================================\n\n");
+
+                    if (!pspra_config_save("config.ini", &edit_cfg)) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Error: Failed to write config.ini.");
+                        break;
+                    }
+                    pspDebugScreenPrintf("  [1/3] Saved settings to config.ini.\n");
+
+                    if (!pspra_config_has_valid_credentials()) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Saved config.ini. Enter username & password to test login.");
+                        break;
+                    }
+
+                    pspDebugScreenPrintf("  [2/3] Initializing Wi-Fi (Profile #%d)...\n",
+                                         edit_cfg.wifi_profile);
+                    int connected = 0;
+                    if (psp_wifi_init()) {
+                        WifiProfile prof;
+                        memset(&prof, 0, sizeof(prof));
+                        prof.id = edit_cfg.wifi_profile;
+                        if (sceUtilityCheckNetParam(prof.id) == 0) {
+                            netData name_data, ssid_data;
+                            memset(&name_data, 0, sizeof(name_data));
+                            memset(&ssid_data, 0, sizeof(ssid_data));
+                            sceUtilityGetNetParam(prof.id, PSP_NETPARAM_NAME, &name_data);
+                            sceUtilityGetNetParam(prof.id, PSP_NETPARAM_SSID, &ssid_data);
+                            memcpy(prof.name, name_data.asString, sizeof(prof.name) - 1);
+                            memcpy(prof.ssid, ssid_data.asString, sizeof(prof.ssid) - 1);
+                        } else {
+                            strncpy(prof.name, "Profile", sizeof(prof.name) - 1);
+                            strncpy(prof.ssid, "Unknown", sizeof(prof.ssid) - 1);
+                        }
+                        connected = psp_wifi_connect_profile(&prof);
+                    }
+
+                    if (wifi_connected) {
+                        *wifi_connected = connected;
+                    }
+
+                    if (!connected) {
+                        snprintf(status_notice, sizeof(status_notice),
+                                 "Saved config.ini. Wi-Fi Profile #%d failed to connect.",
+                                 edit_cfg.wifi_profile);
+                        sceCtrlReadBufferPositive(&old_pad, 1);
+                        break;
+                    }
+
+                    g_active_wifi_profile = edit_cfg.wifi_profile;
+                    pspDebugScreenPrintf("\n  [3/3] Authenticating as '%s'...\n", edit_cfg.username);
+
+                    char auth_status[128] = "";
+                    int login_ok = pspra_test_login(edit_cfg.username, edit_cfg.password,
+                                                    auth_status, sizeof(auth_status));
+                    if (login_ok) {
+                        int queued = pspra_net_get_pending_unlock_count();
+                        if (queued > 0) {
+                            int synced = 0, failed = 0;
+                            pspra_net_sync_pending_unlocks(&synced, &failed);
+                        }
+                    }
+                    snprintf(status_notice, sizeof(status_notice), "%s", auth_status);
+                    sceCtrlReadBufferPositive(&old_pad, 1);
                     break;
                 } else {
                     return 0;
@@ -2494,7 +2758,7 @@ static uint32_t run_controls_remap_screen(void) {
                         }
                     }
                     pspra_config_set_button_map(target_map, new_btn);
-                    pspra_config_save();
+                    pspra_config_save("config.ini", NULL);
 
                     snprintf(notice, sizeof(notice), "%s -> %s (saved)",
                              entries[selected].label, psp_btn_id_to_label(new_btn));
@@ -2526,7 +2790,7 @@ static uint32_t run_controls_remap_screen(void) {
                     continue;
                 } else if (selected == num_entries) {
                     pspra_config_reset_button_map();
-                    pspra_config_save();
+                    pspra_config_save("config.ini", NULL);
                     snprintf(notice, sizeof(notice), "Controls reset to defaults (saved)");
                 } else {
                     break;
@@ -2611,7 +2875,7 @@ static void run_home_menu(void) {
             } else if (selected == 9) {
                 pspra_config_set_video(g_video_scale, g_bilinear_filter, g_show_fps);
                 pspra_config_set_button_layout(g_button_layout);
-                if (pspra_config_save()) {
+                if (pspra_config_save("config.ini", NULL)) {
                     video_dirty = 0;
                     set_status_toast("Settings saved to config.ini", 0);
                 } else {
@@ -2642,7 +2906,7 @@ static void run_home_menu(void) {
 
     if (video_dirty) {
         pspra_config_set_video(g_video_scale, g_bilinear_filter, g_show_fps);
-        pspra_config_save();
+        pspra_config_save("config.ini", NULL);
     }
 
     // Wait for menu action buttons to be released so they don't leak into gameplay
@@ -2905,8 +3169,8 @@ int main(int argc, char *argv[]) {
     pspDebugScreenPrintf("   %s\n", active_core_display_name());
     pspDebugScreenPrintf("==================================================\n");
 
-    // 2. Load runtime configuration from config.ini (create template if missing)
-    int config_valid = pspra_config_load(NULL);
+    // 2. Load runtime configuration from config.ini (auto-generated with defaults if missing)
+    pspra_config_load(NULL);
     const pspra_config_t *cfg = pspra_config_get();
     g_video_scale = cfg->video_scale;
     g_bilinear_filter = cfg->video_filter;
@@ -2914,15 +3178,6 @@ int main(int argc, char *argv[]) {
     g_button_layout = cfg->button_layout;
     g_active_wifi_profile = cfg->wifi_profile;
     int wifi_connected = 0;
-
-    if (!config_valid) {
-        FILE *check_fp = fopen("config.ini", "r");
-        if (check_fp) {
-            fclose(check_fp);
-        } else {
-            pspra_config_create_template("config.ini");
-        }
-    }
 
     // 3. Outer Games Library & emulation session loop (supports Close Content / Network Settings)
     int first_session = 1;

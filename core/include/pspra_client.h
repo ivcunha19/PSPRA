@@ -20,6 +20,11 @@ int pspra_init_regions(const pspra_memory_region_t* regions, size_t num_regions)
 // 2. Logs in using the username and password (or API token)
 void pspra_login(const char* username, const char* password);
 
+// 2b. Tests login with the supplied credentials (logging out any active user first)
+// Returns 1 on success, 0 on failure, and writes a human-readable message to out_status.
+int pspra_test_login(const char* username, const char* password,
+                     char* out_status, size_t out_status_cap);
+
 // 3. Loads game achievements using the ROM's MD5 hash
 void pspra_load_game(const char* rom_hash);
 

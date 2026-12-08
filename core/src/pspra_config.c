@@ -139,6 +139,21 @@ void pspra_config_set_wifi_profile(int profile_id) {
     }
 }
 
+void pspra_config_set_credentials(const char* username, const char* password) {
+    if (username) {
+        strncpy(g_config.username, username, sizeof(g_config.username) - 1);
+        g_config.username[sizeof(g_config.username) - 1] = '\0';
+    }
+    if (password) {
+        strncpy(g_config.password, password, sizeof(g_config.password) - 1);
+        g_config.password[sizeof(g_config.password) - 1] = '\0';
+    }
+}
+
+void pspra_config_set_hardcore_mode(int enabled) {
+    g_config.hardcore_mode = enabled ? 1 : 0;
+}
+
 void pspra_config_set_button_layout(int button_layout) {
     g_config.button_layout = button_layout ? 1 : 0;
 }
@@ -162,14 +177,26 @@ void pspra_config_reset_button_map(void) {
     g_config.button_layout = 0;
 }
 
-int pspra_config_save(void) {
-    const char* target_path = (g_loaded_config_path[0] != '\0') ? g_loaded_config_path : "config.ini";
+int pspra_config_save(const char* path, const pspra_config_t* cfg) {
+    const char* target_path = "config.ini";
+    if (path && path[0] != '\0') {
+        target_path = path;
+    } else if (g_loaded_config_path[0] != '\0') {
+        target_path = g_loaded_config_path;
+    }
+
+    if (cfg != NULL && cfg != &g_config) {
+        g_config = *cfg;
+    }
 
     FILE* fp = fopen(target_path, "w");
     if (!fp) {
         PSPRA_LOG("[Config] Error: Failed to save %s.\n", target_path);
         return 0;
     }
+
+    strncpy(g_loaded_config_path, target_path, sizeof(g_loaded_config_path) - 1);
+    g_loaded_config_path[sizeof(g_loaded_config_path) - 1] = '\0';
 
     fprintf(fp, "# ZenithPSP Runtime Configuration\n");
     fprintf(fp, "[retroachievements]\n");
@@ -246,34 +273,30 @@ int pspra_config_load(const char* custom_path) {
     g_config.show_fps      = 0;
     pspra_config_reset_button_map();
 
-    static const char* const fallback_paths[] = {
-        "config.ini"
-    };
+    const char* target_path = (custom_path != NULL && custom_path[0] != '\0')
+                                  ? custom_path
+                                  : "config.ini";
 
-    FILE* fp = NULL;
-    const char* loaded_path = NULL;
-
-    if (custom_path != NULL && custom_path[0] != '\0') {
-        fp = fopen(custom_path, "r");
-        if (fp) {
-            loaded_path = custom_path;
+#ifdef __PSP__
+    SceUID check_fd = sceIoOpen(target_path, PSP_O_RDONLY, 0);
+    if (check_fd < 0) {
+        if (pspra_config_save(target_path, &g_config)) {
+            PSPRA_LOG("[Config] Created default %s on first startup.\n", target_path);
         }
-    }
-
-    if (!fp) {
-        for (size_t i = 0; i < sizeof(fallback_paths) / sizeof(fallback_paths[0]); i++) {
-            fp = fopen(fallback_paths[i], "r");
-            if (fp) {
-                loaded_path = fallback_paths[i];
-                break;
-            }
-        }
-    }
-
-    if (!fp) {
-        PSPRA_LOG("[Config] Warning: No config.ini found in search paths.\n");
         return 0;
     }
+    sceIoClose(check_fd);
+#endif
+
+    FILE* fp = fopen(target_path, "r");
+    if (!fp) {
+        if (pspra_config_save(target_path, &g_config)) {
+            PSPRA_LOG("[Config] Created default %s on first startup.\n", target_path);
+        }
+        return 0;
+    }
+
+    const char* loaded_path = target_path;
 
     strncpy(g_loaded_config_path, loaded_path, sizeof(g_loaded_config_path) - 1);
     g_loaded_config_path[sizeof(g_loaded_config_path) - 1] = '\0';
@@ -327,8 +350,7 @@ int pspra_config_load(const char* custom_path) {
                 g_config.wifi_profile = prof;
             }
         } else if (strcmp(key, "hardcore_mode") == 0) {
-            /* Locked to Softcore: bundled emulators are not supported for Hardcore mode */
-            g_config.hardcore_mode = 0;
+            g_config.hardcore_mode = (atoi(val) != 0) ? 1 : 0;
         } else if (strcmp(key, "video_scale") == 0) {
             int scale = atoi(val);
             if (scale >= 0 && scale <= 2) {

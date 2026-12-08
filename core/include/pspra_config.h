@@ -38,7 +38,7 @@ typedef struct {
     int proxy_port;
     int use_proxy;     // 0 = Direct HTTPS (TLS 1.2) [default], 1 = HTTP Proxy fallback
     int wifi_profile;  // 1-based PSP Netconf utility profile index (default: 1)
-    int hardcore_mode; // Locked to 0 (Softcore only; bundled cores are not Hardcore-approved)
+    int hardcore_mode; // 0 = Softcore (default), 1 = Hardcore
     int video_scale;   // 0 = 1:1, 1 = 4:3, 2 = Fullscreen (default: 1)
     int video_filter;  // 0 = Nearest/Sharp, 1 = Bilinear/Smooth (default: 1)
     int show_fps;      // 0 = Off, 1 = On (default: 0)
@@ -92,6 +92,16 @@ void pspra_config_set_video(int video_scale, int video_filter, int show_fps);
 void pspra_config_set_wifi_profile(int profile_id);
 
 /**
+ * Updates RetroAchievements account credentials in memory.
+ */
+void pspra_config_set_credentials(const char* username, const char* password);
+
+/**
+ * Updates Hardcore mode preference (0 = Softcore, 1 = Hardcore).
+ */
+void pspra_config_set_hardcore_mode(int enabled);
+
+/**
  * Updates the legacy button layout preference (0 = Standard, 1 = Ergonomic/GBA).
  */
 void pspra_config_set_button_layout(int button_layout);
@@ -107,10 +117,12 @@ void pspra_config_set_button_map(int map_idx, int psp_btn);
 void pspra_config_reset_button_map(void);
 
 /**
- * Saves the current configuration back to the loaded config.ini path.
+ * Saves configuration to path (defaults to "config.ini" if NULL/empty).
+ * If cfg is non-NULL, updates the active in-memory configuration and writes it;
+ * if cfg is NULL, writes the current in-memory configuration.
  * Returns 1 on success, 0 on failure.
  */
-int pspra_config_save(void);
+int pspra_config_save(const char* path, const pspra_config_t* cfg);
 
 #ifdef __cplusplus
 }
