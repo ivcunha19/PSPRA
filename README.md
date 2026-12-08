@@ -18,6 +18,21 @@ Play **SNES** (`snes9x2005`) and **GBA** (`gpSP`) games at 60 FPS with Softcore 
 
 ---
 
+## Hardware Compatibility & Testing Status
+
+| Device | Status | Notes |
+| --- | --- | --- |
+| **PSP-2000 (Slim)** | **Tested (Primary)** | Primary development and testing hardware. Verified with SNES (`snes9x2005`) & GBA (`gpSP`), native TLS 1.2 HTTPS, RetroAchievements unlocking, offline cache/sync, save states, button remapping, and standby/resume. |
+| **PSP-1000 (Phat)** | **Untested** | 32 MB RAM. BearSSL is configured with a compact 32-bit MIPS (`i31`/`m31`) footprint, but memory headroom on real hardware has not been verified yet. |
+| **PSP-3000 (Brite)** | **Untested** | Same 64 MB RAM and Wi-Fi stack as PSP-2000; expected to work identically. Community reports welcome. |
+| **PSP Go (N1000)** | **Untested** | All runtime paths are relative to `EBOOT.PBP` to support `ef0:/` internal storage, but not yet verified on real hardware. |
+| **PSP Street (E1000)** | **Untested (Offline only)** | No Wi-Fi hardware; offline gameplay only. |
+| **PPSSPP (Emulator)** | **Untested** | Built for real PSP hardware; dynamic PRX loading and networking behavior may differ on emulators. |
+
+> Using another PSP model? Test reports via GitHub Issues are very welcome!
+
+---
+
 ## Installation on PSP
 
 1. Extract the release zip (`ZenithPSP-v0.1.0-Unified.zip`) to the root of your PSP Memory Stick (`ms0:/`) or PSP Go internal storage (`ef0:/`), or copy the built `EBOOT.PBP` and `cores/` folder manually. All runtime paths are strictly relative to the `EBOOT.PBP` folder:
